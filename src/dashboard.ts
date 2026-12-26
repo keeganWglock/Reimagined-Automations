@@ -25,7 +25,7 @@ export const dashboardIds = {
   index: "rd:dash:index",
 } as const;
 
-const bannerName = "dashboard-banner.png";
+const bannerName = "RD_Dashboard.webp";
 
 export const informationIndex = {
   regulations: {

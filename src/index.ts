@@ -32,6 +32,7 @@ import {
   isEmbedInteraction,
   registerEmbedCommands,
 } from "./embeds/builder.js";
+import { handlePackageInteraction, isPackageInteraction, publishPackageRequestPanel, packageCommands, startPackageMaintenance } from "./packages.js";
 
 const token = process.env.DISCORD_TOKEN;
 const clientId = process.env.DISCORD_CLIENT_ID;
@@ -69,8 +70,10 @@ client.once(Events.ClientReady, async (readyClient) => {
   emojis = await syncGuildEmojis(guild);
   console.log(`Synced ${Object.keys(emojis).length} custom emojis`);
 
-  await registerEmbedCommands(token, clientId);
+  await registerEmbedCommands(token, clientId, packageCommands);
   console.log("Registered /embed commands");
+
+  await publishPackageRequestPanel(readyClient).catch(error => console.error("Package panel:", error));
 
   const state = await updateState((current) => current);
 
@@ -78,15 +81,8 @@ client.once(Events.ClientReady, async (readyClient) => {
   if (!dashboardChannel || dashboardChannel.type !== ChannelType.GuildText) {
     console.error("Dashboard channel is missing or is not a text channel.");
   } else {
-    const dashboardMessage = await refreshDashboard(
-      dashboardChannel,
-      emojis,
-      state.dashboardMessageId,
-    );
-    await updateState((current) => ({
-      ...current,
-      dashboardMessageId: dashboardMessage.id,
-    }));
+    const dashboardMessage = await refreshDashboard(dashboardChannel, emojis, state.dashboardMessageId);
+    await updateState((current) => ({ ...current, dashboardMessageId: dashboardMessage.id }));
     console.log(`Dashboard ready in #${dashboardChannel.name}`);
   }
 
@@ -99,10 +95,7 @@ client.once(Events.ClientReady, async (readyClient) => {
       emojis,
       state.verificationMessageId,
     );
-    await updateState((current) => ({
-      ...current,
-      verificationMessageId: verificationMessage.id,
-    }));
+    await updateState((current) => ({ ...current, verificationMessageId: verificationMessage.id }));
     console.log(`Verification ready in #${verificationChannel.name}`);
   }
 
@@ -110,27 +103,19 @@ client.once(Events.ClientReady, async (readyClient) => {
   if (!affiliatesChannel || affiliatesChannel.type !== ChannelType.GuildText) {
     console.error("Affiliates channel is missing or is not a text channel.");
   } else {
-    const affiliatesMessage = await refreshAffiliatesPanel(
-      affiliatesChannel,
-      emojis,
-      state.affiliatesMessageId,
-    );
-    await updateState((current) => ({
-      ...current,
-      affiliatesMessageId: affiliatesMessage.id,
-    }));
+    const affiliatesMessage = await refreshAffiliatesPanel(affiliatesChannel, emojis, state.affiliatesMessageId);
+    await updateState((current) => ({ ...current, affiliatesMessageId: affiliatesMessage.id }));
     console.log(`Affiliations ready in #${affiliatesChannel.name}`);
   }
 
   await updateState((current) => ({ ...current, emojis }));
   await resumePendingVerifications(readyClient);
+
+  startPackageMaintenance(readyClient);
 });
 
 client.on(Events.GuildMemberAdd, async (member) => {
-  if (member.guild.id !== config.guildId || member.user.bot) {
-    return;
-  }
-
+  if (member.guild.id !== config.guildId || member.user.bot) return;
   try {
     if (!member.roles.cache.has(config.roles.unverified)) {
       await member.roles.add(config.roles.unverified, "Assign Unverified on join");
@@ -146,13 +131,18 @@ client.on(Events.InteractionCreate, async (interaction) => {
       await handleEmbedInteraction(interaction);
       return;
     }
-
+    if (isPackageInteraction(interaction)) {
+      await handlePackageInteraction(interaction);
+      return;
+    }
     if (interaction.isButton()) {
       await handleButton(interaction);
       return;
     }
-
-    if (interaction.isStringSelectMenu() && interaction.customId === dashboardIds.index) {
+    if (
+      interaction.isStringSelectMenu() &&
+      interaction.customId === dashboardIds.index
+    ) {
       await handleInformationIndex(interaction);
     }
   } catch (error) {
@@ -175,7 +165,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
   }
 });
 
-async function handleButton(interaction: ButtonInteraction) {
+async function handleButton(interaction: ButtonInteraction): Promise<void> {
   if (
     interaction.customId === verificationIds.start ||
     interaction.customId === verificationIds.continue ||
@@ -184,17 +174,16 @@ async function handleButton(interaction: ButtonInteraction) {
     await handleVerificationButton(interaction, emojis);
     return;
   }
-
   if (interaction.customId === dashboardIds.support) {
     await interaction.reply(
       ephemeralContainerReply({
         title: `${emojiMention(emojis.support)} Contact Support`.trim(),
-        body: "Support starts here. Tell a staff member what you need, and a dedicated assistance panel will be added next.",
+        body:
+          "Support starts here. Tell a staff member what you need, and a dedicated assistance panel will be added next.",
       }),
     );
     return;
   }
-
   if (interaction.customId === dashboardIds.careers) {
     await interaction.reply(
       ephemeralContainerReply({
@@ -205,10 +194,12 @@ async function handleButton(interaction: ButtonInteraction) {
   }
 }
 
-async function handleInformationIndex(interaction: StringSelectMenuInteraction) {
-  const selected = interaction.values[0] as keyof typeof informationIndex | undefined;
-  const item = selected ? informationIndex[selected] : undefined;
-
+async function handleInformationIndex(
+  interaction: StringSelectMenuInteraction,
+): Promise<void> {
+  const selected = interaction.values[0];
+  const key = selected as keyof typeof informationIndex;
+  const item = selected ? informationIndex[key] : undefined;
   if (!item) {
     await interaction.reply(
       ephemeralContainerReply({
@@ -217,18 +208,11 @@ async function handleInformationIndex(interaction: StringSelectMenuInteraction) 
       }),
     );
   } else {
-    const document = policyDocuments[selected as keyof typeof policyDocuments];
+    const document = policyDocuments[key as keyof typeof policyDocuments];
     const icon = emojiMention(emojis[item.emoji]);
-    const body = icon
-      ? document.body.replace(/^# /, `# ${icon} `)
-      : document.body;
-    await interaction.reply(
-      ephemeralContainerReply({
-        body,
-      }),
-    );
+    const body = icon ? document.body.replace(/^# /, `# ${icon} `) : document.body;
+    await interaction.reply(ephemeralContainerReply({ body }));
   }
-
   await resetDashboardSelect(interaction.message, emojis);
 }
 
@@ -236,9 +220,7 @@ function formatError(error: unknown): string {
   if (error instanceof DockApiError) {
     return `${error.code ?? "DOCK_ERROR"}: ${error.message}`;
   }
-  if (error instanceof Error) {
-    return error.message;
-  }
+  if (error instanceof Error) return error.message;
   return "Unknown error";
 }
 

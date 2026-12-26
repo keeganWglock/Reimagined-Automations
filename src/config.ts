@@ -30,10 +30,24 @@ export const config = {
     robloxGroup: "https://www.roblox.com/communities/766046325/Reimagined-Designs",
   },
   assets: {
-    dashboardBanner: "assets/banners/RD_Dashboard.png",
-    verificationBanner: "assets/banners/RD_Verification.png",
-    affiliatesBanner: "assets/banners/RD_Affiliates.png",
+    dashboardBanner: "assets/banners/RD_Dashboard.webp",
+    verificationBanner: "assets/banners/RD_Verification.webp",
+    affiliatesBanner: "assets/banners/RD_Affiliates.webp",
     emojis: "assets/emojis",
+  },
+  packages: {
+    requestPanelChannel: "1585454212333047969",
+    reviewChannel: "1586174686755029107",
+    listingChannels: {
+      Liveries: "1585453648467595437",
+      Clothing: "1585453679883067423",
+      Development: "1585453802348224522",
+      Branding: "1585453827753250916",
+    },
+    customizationTicketCategory: "1585454162915627108",
+    logChannel: "1585454620954599518",
+    robloxGroupId: "766046325",
+    paymentShirtUrls: [] as string[],
   },
 } as const;
 

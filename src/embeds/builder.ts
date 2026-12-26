@@ -74,10 +74,14 @@ export const embedCommands = [
     ),
 ].map((command) => command.toJSON());
 
-export async function registerEmbedCommands(token: string, clientId: string): Promise<void> {
+export async function registerEmbedCommands(
+  token: string,
+  clientId: string,
+  additionalCommands: (typeof embedCommands)[number][] = [],
+): Promise<void> {
   const rest = new REST({ version: "10" }).setToken(token);
   await rest.put(Routes.applicationGuildCommands(clientId, config.guildId), {
-    body: embedCommands,
+    body: [...embedCommands, ...additionalCommands],
   });
 }
 

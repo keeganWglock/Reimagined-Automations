@@ -20,7 +20,7 @@ import { affiliateListings, config } from "./config.js";
 import { type EmojiMap } from "./emojis.js";
 import { projectPath } from "./state.js";
 
-const bannerName = "affiliates-banner.png";
+const bannerName = "RD_Affiliates.webp";
 
 export function buildAffiliatesPayload(emojis: EmojiMap) {
   const files = [
