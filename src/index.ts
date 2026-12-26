@@ -11,6 +11,7 @@ import {
 } from "discord.js";
 
 import "dotenv/config";
+import { openSupport, handleSupportPrefix, isSupportInteraction, handleSupportInteraction } from "./support.js";
 import { refreshAffiliatesPanel } from "./affiliates.js";
 import { handlePrefixCommand, handleUtilityCommand, isUtilityCommand, utilityCommands } from "./commands.js";
 import { config } from "./config.js";
@@ -92,7 +93,7 @@ async function refreshSavedPanel(
 
 client.once(Events.ClientReady, async (readyClient) => {
   readyClient.user.setPresence({ status: "online", activities: [{ type: ActivityType.Custom, name: "Reimaging your server.", state: "Reimaging your server." }] });
-  console.log(`Logged in as ${readyClient.user.tag} (${readyClient.user.id}) | RD welcome, affiliates and package log v6 | PID ${process.pid}`);
+  console.log(`Logged in as ${readyClient.user.tag} (${readyClient.user.id}) | RD support tickets v8 | PID ${process.pid}`);
 
   console.log(`Configured guild: ${config.guildId}`);
   console.log(`Startup file: ${import.meta.url}`);
@@ -175,7 +176,7 @@ client.on(Events.MessageCreate, message => {
   if (/^-(mc|tax|funds)(?:\s|$)/i.test(message.content.trim())) {
     console.log(`Prefix command received: ${message.content.trim().split(/\s+/)[0]} in ${message.channelId}`);
   }
-  void handlePrefixCommand(message, emojis).catch(async error => {
+  void (async () => { if (!await handleSupportPrefix(message)) await handlePrefixCommand(message, emojis); })().catch(async error => {
     console.error("Prefix command:", formatError(error));
     if (message.channel.isSendable()) await message.channel.send("Unable to run that command. Check the bot's channel permissions and terminal logs.").catch(() => undefined);
   });
@@ -193,6 +194,10 @@ client.on(Events.InteractionCreate, async (interaction) => {
   try {
     if (interaction.isChatInputCommand() && isUtilityCommand(interaction)) {
       await handleUtilityCommand(interaction, emojis);
+      return;
+    }
+    if ((interaction.isButton() || interaction.isModalSubmit()) && isSupportInteraction(interaction)) {
+      await handleSupportInteraction(interaction);
       return;
     }
     if (isEmbedInteraction(interaction)) {
@@ -252,13 +257,7 @@ async function handleButton(interaction: ButtonInteraction): Promise<void> {
     return;
   }
   if (interaction.customId === dashboardIds.support) {
-    await interaction.reply(
-      ephemeralContainerReply({
-        title: `${emojiMention(emojis.support)} Contact Support`.trim(),
-        body:
-          "Support starts here. Tell a staff member what you need, and a dedicated assistance panel will be added next.",
-      }),
-    );
+    await openSupport(interaction);
     return;
   }
   if (interaction.customId === dashboardIds.careers) {
