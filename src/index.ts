@@ -1,4 +1,5 @@
 import {
+  ActivityType,
   ChannelType,
   Client,
   Events,
@@ -35,20 +36,16 @@ import {
   isEmbedInteraction,
   registerEmbedCommands,
 } from "./embeds/builder.js";
-import { handlePackageInteraction, isPackageInteraction, publishPackageRequestPanel, packageCommands, startPackageMaintenance } from "./packages.js";
+import { handlePackageInteraction, isPackageInteraction, publishPackageRequestPanel, startPackageMaintenance } from "./packages.js";
 
-const token = process.env.DISCORD_TOKEN;
-const clientId = process.env.DISCORD_CLIENT_ID;
+const token = process.env.DISCORD_TOKEN?.trim() || process.env.BOT_TOKEN?.trim();
+
 
 if (!token) {
   console.error("Missing DISCORD_TOKEN. Add it to a .env file in the project root.");
   process.exit(1);
 }
 
-if (!clientId) {
-  console.error("Missing DISCORD_CLIENT_ID. Add it to a .env file in the project root.");
-  process.exit(1);
-}
 
 if (!process.env.DOCK_API_KEY || !process.env.DOCK_PID) {
   console.warn("Missing DOCK_API_KEY or DOCK_PID. Panels can post, but Dock verification requires these settings.");
@@ -93,11 +90,15 @@ async function refreshSavedPanel(
 }
 
 client.once(Events.ClientReady, async (readyClient) => {
-  console.log(`Logged in as ${readyClient.user.tag}`);
+  readyClient.user.setPresence({ status: "online", activities: [{ type: ActivityType.Custom, name: "Reimaging your server.", state: "Reimaging your server." }] });
+  console.log(`Logged in as ${readyClient.user.tag} (${readyClient.user.id}) | RD command repair v2 | PID ${process.pid}`);
 
   console.log(`Configured guild: ${config.guildId}`);
   console.log(`Startup file: ${import.meta.url}`);
   console.log(`Working directory: ${process.cwd()}`);
+  console.log(`Prefix commands enabled: ${client.options.intents.has(GatewayIntentBits.MessageContent)}`);
+  console.log(`Funds role: ${config.commands.fundsRole || "NOT CONFIGURED"}`);
+  console.log(`Listing channels: ${JSON.stringify(config.packages.listingChannels)}`);
   if (!readyClient.guilds.cache.has(config.guildId)) {
     console.warn(`Configured guild ${config.guildId} is not in the bot's guild cache. Check that the bot is in this server and that DISCORD_TOKEN belongs to the correct application.`);
   }
@@ -137,8 +138,8 @@ client.once(Events.ClientReady, async (readyClient) => {
   });
 
   await startupTask("Command registration", async () => {
-    await registerEmbedCommands(token, clientId, [...packageCommands, ...utilityCommands]);
-    console.log("Registered /embed and package commands");
+    await registerEmbedCommands(token, readyClient.application.id, utilityCommands);
+    console.log("Registered /embed, /tax, /funds, /credit and /credits");
   });
 
   startPackageMaintenance(readyClient);
@@ -169,7 +170,14 @@ client.on(Events.GuildMemberAdd, async (member) => {
 });
 
 client.on(Events.MessageCreate, message => {
-  void handlePrefixCommand(message, emojis).catch(error => console.error("Prefix command:", formatError(error)));
+  if (message.author.bot || message.guildId !== config.guildId) return;
+  if (/^-(mc|tax|funds)(?:\s|$)/i.test(message.content.trim())) {
+    console.log(`Prefix command received: ${message.content.trim().split(/\s+/)[0]} in ${message.channelId}`);
+  }
+  void handlePrefixCommand(message, emojis).catch(async error => {
+    console.error("Prefix command:", formatError(error));
+    if (message.channel.isSendable()) await message.channel.send("Unable to run that command. Check the bot's channel permissions and terminal logs.").catch(() => undefined);
+  });
 });
 
 const handledInteractions = new Set<string>();
@@ -179,6 +187,8 @@ client.on(Events.InteractionCreate, async (interaction) => {
   handledInteractions.add(interaction.id);
   const cleanup = setTimeout(() => handledInteractions.delete(interaction.id), 15 * 60 * 1000);
   cleanup.unref();
+  const route = interaction.isChatInputCommand() ? interaction.commandName : "customId" in interaction ? interaction.customId : interaction.type;
+  const receivedAt = Date.now();
   try {
     if (interaction.isChatInputCommand() && isUtilityCommand(interaction)) {
       await handleUtilityCommand(interaction, emojis);
@@ -203,16 +213,16 @@ client.on(Events.InteractionCreate, async (interaction) => {
       await handleInformationIndex(interaction);
     }
   } catch (error) {
-    console.error("Failed to handle interaction:", formatError(error));
+    console.error(`Interaction ${route} (${Date.now() - receivedAt}ms):`, formatError(error));
     const code = Number((error as { code?: number | string })?.code);
     // Discord rejected or already accepted the acknowledgement. Never send another initial reply.
     if (code === 10062 || code === 40060) {
-      console.warn("Interaction acknowledgement failed; check that only one bot instance is running.");
+      console.warn(`Interaction acknowledgement failed: ${route}; event age ${Date.now() - interaction.createdTimestamp}ms; PID ${process.pid}. Check that only one bot instance is running.`);
       return;
     }
     if (!interaction.isRepliable()) return;
     try {
-      if (interaction.deferred && !interaction.replied) {
+      if (interaction.deferred || interaction.replied) {
         await interaction.editReply(ephemeralContainerEdit({ title: "Something went wrong", body: "Please try again." }));
       } else if (!interaction.replied) {
         await interaction.reply(ephemeralContainerReply({ title: "Something went wrong", body: "Please try again." }));
@@ -279,7 +289,10 @@ function formatError(error: unknown): string {
   if (error instanceof DockApiError) {
     return `${error.code ?? "DOCK_ERROR"}: ${error.message}`;
   }
-  if (error instanceof Error) return error.message;
+  if (error instanceof Error) {
+    const code = (error as { code?: string | number }).code;
+    return code ? `${code}: ${error.message}` : error.message;
+  }
   return "Unknown error";
 }
 

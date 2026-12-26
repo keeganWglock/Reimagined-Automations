@@ -1,5 +1,7 @@
 import {
   AttachmentBuilder,
+  ContainerBuilder,
+  TextDisplayBuilder,
   FileBuilder,
   MessageFlags,
   SlashCommandBuilder,
@@ -47,13 +49,26 @@ export function taxNotice(amount: number) {
   const net = Math.floor(amount * 70 / 100);
   return {
     title: "Tax Calculator",
-    body: `- **Input Amount:** ${number(amount)}R\n- **Tax (30%):** ${number(amount - net)}R\n- **Calculated Amount:** ${number(net)}R`,
-    footer: `To receive exactly ${number(amount)}R, the amount must be ${number(chargedPrice(amount))}R.`,
+    body: `• **Input Amount:** ${number(amount)}R\n• **Tax (30%):** ${number(amount - net)}R\n• **Calculated Amount:** ${number(net)}R`,
+    footer: `To receive exactly ${number(amount)}R, the amount must be **${number(chargedPrice(amount))}R**.`,
   };
 }
 
 function publicNotice(options: Parameters<typeof buildNoticeContainer>[0]) {
   return { flags: [MessageFlags.IsComponentsV2] as const, components: [buildNoticeContainer(options)], allowedMentions: { parse: [] as [] } };
+}
+
+export function creditBalancePayload(userId: string, balance: number, past: number, emojis: EmojiMap) {
+  const icon = emojiMention(emojis.payment) || "💳";
+  return {
+    flags: [MessageFlags.IsComponentsV2] as const,
+    components: [new ContainerBuilder().clearAccentColor().addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(`## ${icon} Credit Balance`),
+      new TextDisplayBuilder().setContent(`You're now viewing the credits for **<@${userId}>**.`),
+      new TextDisplayBuilder().setContent(`**Available Credits:** ${money(balance)}\n**Past Credits:** ${money(past)}`),
+    )],
+    allowedMentions: { parse: [] as [] },
+  };
 }
 
 async function fundsNotice() {
@@ -70,7 +85,7 @@ export async function handleUtilityCommand(interaction: ChatInputCommandInteract
   }
   if (interaction.commandName === "funds") {
     if (!hasRole(roleIds, config.commands.fundsRole)) {
-      await interaction.reply(ephemeralContainerReply({ title: "Group Funds", body: "You do not have permission to use this command." }));
+      await interaction.reply(ephemeralContainerReply({ title: "Group Funds", body: config.commands.fundsRole ? "You do not have permission to use this command." : "The funds role has not been configured in src/config.ts." }));
       return;
     }
     await interaction.deferReply();
@@ -113,8 +128,7 @@ export async function handleUtilityCommand(interaction: ChatInputCommandInteract
     await interaction.editReply({ ...payload, files });
     return;
   }
-  const icon = emojiMention(emojis.payment);
-  await interaction.editReply(publicNotice({ body: `## ${icon ? `${icon} ` : ""}Credit Balance\nYou're now viewing the credits for **<@${target.id}>**.\n\n**Available Credits:** ${money(account.balance)}\n**Past Credits:** ${money(account.past)}` }));
+  await interaction.editReply(creditBalancePayload(target.id, account.balance, account.past, emojis));
 }
 
 export async function handlePrefixCommand(message: Message, emojis: EmojiMap): Promise<void> {
@@ -126,9 +140,19 @@ export async function handlePrefixCommand(message: Message, emojis: EmojiMap): P
       const boosters = emojiMention(emojis.booster) || "💎";
       // Count unique people boosting, rather than the number of boost subscriptions.
       const guild = message.guild;
-      const all = await guild.members.fetch({ time: 10000 }).catch(() => null);
-      const count = all ? number(all.filter(member => member.premiumSinceTimestamp !== null).size) : "Unavailable";
-      await message.channel.send(publicNotice({ body: `${members} **Members:** ${number(guild.memberCount)}\n${boosters} **Boosters:** ${count}` }));
+      // Do not block the response on a full member chunk request. The guild's
+      // boost subscription count is a fallback when the member cache is incomplete.
+      const all = guild.members.cache;
+      const complete = all.size >= guild.memberCount;
+      const count = complete ? number(all.filter(member => member.premiumSinceTimestamp !== null).size) : number(guild.premiumSubscriptionCount ?? 0);
+      const boostLabel = complete ? "Boosters" : "Boosts";
+      const posted = await message.channel.send(publicNotice({ body: `${members} **Members:** ${number(guild.memberCount)}\n${boosters} **${boostLabel}:** ${count}` }));
+      if (!complete) {
+        const fetched = await guild.members.fetch({ time: 10000 }).catch(() => null);
+        if (fetched && fetched.size >= guild.memberCount) {
+          await posted.edit(publicNotice({ body: `${members} **Members:** ${number(guild.memberCount)}\n${boosters} **Boosters:** ${number(fetched.filter(member => member.premiumSinceTimestamp !== null).size)}` }));
+        }
+      }
       break;
     }
     case "-tax": {
@@ -142,7 +166,7 @@ export async function handlePrefixCommand(message: Message, emojis: EmojiMap): P
     }
     case "-funds": {
       if (!hasRole(message.member?.roles.cache.map(role => role.id), config.commands.fundsRole)) {
-        await message.reply(publicNotice({ title: "Group Funds", body: "You do not have permission to use this command." }));
+        await message.reply(publicNotice({ title: "Group Funds", body: config.commands.fundsRole ? "You do not have permission to use this command." : "The funds role has not been configured in src/config.ts." }));
         return;
       }
       try { await message.channel.send(publicNotice(await fundsNotice())); }

@@ -1,5 +1,5 @@
 import { randomBytes, randomInt } from "node:crypto";
-import { mkdir, readFile, rm, writeFile, rename } from "node:fs/promises";
+import { access, mkdir, readFile, rm, writeFile, rename } from "node:fs/promises";
 import { createWriteStream } from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -22,7 +22,6 @@ import {
   PermissionFlagsBits,
   SeparatorBuilder,
   SeparatorSpacingSize,
-  SlashCommandBuilder,
   StringSelectMenuBuilder,
   TextDisplayBuilder,
   TextInputBuilder,
@@ -31,7 +30,6 @@ import {
   type Attachment,
   type ButtonInteraction,
   type Client,
-  type ChatInputCommandInteraction,
   type GuildTextBasedChannel,
   type Interaction,
   type Message,
@@ -72,7 +70,7 @@ type PackageOrder = {
   recipientId: string;
   gift: boolean;
   payment: "credits" | "roblox-manual" | "roblox";
-  status: "pending-review" | "delivered" | "cancelled" | "awaiting-payment" | "paid" | "sending" | "preparing" | "retired";
+  status: "pending-review" | "delivered" | "delivery-pending" | "cancelled" | "awaiting-payment" | "paid" | "sending" | "preparing" | "retired";
   amount: number;
   shirtUrl?: string;
   receipt?: string;
@@ -121,18 +119,7 @@ const purchases = new Map<string, PurchaseSession>();
 let writeQueue = Promise.resolve();
 let packageBusy = false;
 
-export const packageCommands = [
-  new SlashCommandBuilder().setName("package").setDescription("Manage your package orders.")
-    .addSubcommand(command => command.setName("resume").setDescription("Resume your latest unfinished package payment.")
-      .addStringOption(option => option.setName("order").setDescription("Optional checkout ID")))
-    .addSubcommand(command => command.setName("release").setDescription("Release an expired checkout after reviewing sales (management only).")
-      .addStringOption(option => option.setName("order").setDescription("Checkout ID from the package logs").setRequired(true)))
-    .toJSON(),
-
-];
-
 export function isPackageInteraction(interaction: Interaction): boolean {
-  if (interaction.isChatInputCommand()) return interaction.commandName === "package";
   if (interaction.isButton() || interaction.isAnySelectMenu() || interaction.isModalSubmit()) {
     return interaction.customId.startsWith("pkg:");
   }
@@ -181,13 +168,6 @@ export async function handlePackageInteraction(interaction: Interaction): Promis
 }
 
 async function routePackageInteraction(interaction: Interaction): Promise<void> {
-  if (interaction.isChatInputCommand()) {
-    if (interaction.commandName === "package") {
-      if (interaction.options.getSubcommand() === "release") await releaseCheckout(interaction);
-      else await resumeCheckout(interaction);
-    }
-    return;
-  }
   if (interaction.isModalSubmit()) {
     await handlePackageModal(interaction);
     return;
@@ -213,6 +193,7 @@ async function handlePackageButton(interaction: ButtonInteraction): Promise<void
     return;
   }
   if (action === "accept" || action === "deny") {
+    if (action === "accept") await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
     const record = await getPackage(id!);
     if (!record || record.status !== "pending") {
       await ephemeralMessage(interaction, "This package is no longer awaiting review.");
@@ -429,24 +410,44 @@ async function handlePackageModal(interaction: ModalSubmitInteraction): Promise<
 }
 
 async function approvePackage(interaction: ButtonInteraction, record: PackageRecord): Promise<void> {
-  await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
   const targetId = config.packages.listingChannels[record.field];
   if (!validSnowflake(targetId)) {
     await interaction.editReply(`Set the ${record.field} listing channel in src/config.ts before approving this request.`);
     return;
   }
-  const channel = await interaction.client.channels.fetch(targetId).catch(error => {
-    console.error(`Listing channel ${targetId}:`, error);
-    return null;
-  });
+  let channel;
+  try {
+    channel = await interaction.client.channels.fetch(targetId, { force: true });
+  } catch (error) {
+    const code = (error as { code?: number | string }).code;
+    console.error(`Listing channel ${targetId}: ${code ?? "unknown"}`, error instanceof Error ? error.message : "Fetch failed");
+    await interaction.editReply(`Cannot access the ${record.field} listing channel (<#${targetId}>). Discord error ${code ?? "unknown"}. Check its ID and the bot's View Channel permission.`);
+    return;
+  }
   if (!channel || !("guildId" in channel) || channel.guildId !== config.guildId) {
     await interaction.editReply(`The ${record.field} listing channel (${targetId}) cannot be accessed in this server. Check the ID and View Channel permission.`);
+    return;
+  }
+  try {
+    // A package created on a different host may have metadata but not its uploads.
+    await Promise.all([...record.showcaseFiles, ...record.deliveryFiles].map(file => access(projectPath(file.path))));
+  } catch {
+    await interaction.editReply("This package's stored files are missing on this host. Submit the package again on the host that will run the bot, or restore its private data/package-files directory.");
     return;
   }
   const payload = buildListingPayload(record);
   try {
     if (channel.type === ChannelType.GuildForum || channel.type === ChannelType.GuildMedia) {
+      const permissions = channel.permissionsFor(interaction.client.user!);
+      if (!permissions?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.AttachFiles])) {
+        await interaction.editReply(`Missing View Channel, Send Messages/Create Posts or Attach Files in <#${targetId}>.`);
+        return;
+      }
       const tag = channel.availableTags.find(tag => !tag.moderated);
+      if (channel.flags.has(ChannelFlags.RequireTag) && !tag) {
+        await interaction.editReply(`The forum <#${targetId}> requires a tag, but no unmoderated tag is available. Add a usable tag or turn off Require Tags.`);
+        return;
+      }
       const thread = await channel.threads.create({
         name: record.title.slice(0, 100),
         message: payload,
@@ -462,8 +463,10 @@ async function approvePackage(interaction: ButtonInteraction, record: PackageRec
       return;
     }
   } catch (error) {
-    console.error(`Unable to post package to ${targetId}:`, error);
-    await interaction.editReply(`Cannot post to <#${targetId}>. Check Send Messages, Attach Files, forum tags, and thread permissions.`);
+    const code = (error as { code?: number | string }).code;
+    const detail = error instanceof Error ? error.message.split("\n")[0].slice(0, 250) : "Unknown error";
+    console.error(`Unable to post package to ${targetId}: ${code ?? "unknown"} ${detail}`);
+    await interaction.editReply(`Cannot post to <#${targetId}>. ${code ? `Discord error ${code}: ` : ""}${detail}. Check Send Messages/Create Posts, Attach Files and forum tags.`);
     return;
   }
   record.status = "approved";
@@ -512,7 +515,7 @@ async function showRobloxPayment(interaction: ButtonInteraction, chooseAnother: 
     if (Object.values(store.orders).some(order => order.buyerId === interaction.user.id && order.id !== existing?.id && activeOrder(order))) throw new Error("You already have an active payment. Finish it before starting another.");
     let order = existing;
     if (existing && ["paid", "sending", "delivered", "preparing"].includes(existing.status)) throw new Error("This payment has already been processed.");
-    if (existing?.status === "awaiting-payment" && (Date.parse(existing.expiresAt ?? "") <= Date.now() || existing.shirtClosed)) throw new Error("This payment has expired. Verify if you paid or contact management for release.");
+    if (existing?.status === "awaiting-payment" && (Date.parse(existing.expiresAt ?? "") <= Date.now() || existing.shirtClosed)) throw new Error("This payment has expired. If you paid, press I've Paid or open a support ticket. Unpaid reservations are reconciled automatically.");
     if (!existing || chooseAnother || !activeOrder(existing)) {
       const robloxId = await linkedRobloxId(interaction.user.id);
       const choices = [...new Set(config.packages.paymentShirtUrls)].filter(url => {
@@ -581,15 +584,10 @@ async function verifyRobloxPayment(interaction: ButtonInteraction): Promise<void
     order.status = "paid";
     await updateStore(current => { current.orders[order.id] = order; return current; });
   }
-  try { await deliverOrder(interaction.client, order); }
-  catch (error) {
-    console.warn("Package checkout event:", order.id);
-    await interaction.editReply("Payment was verified, but delivery could not complete. Enable recipient DMs and use /package resume, or contact management. Do not pay again.");
-    return;
-  }
+  const delivered = await deliverOrder(interaction.client, order);
   if (order.assetId) await retireShirt(order).catch(console.error);
   purchases.delete(interaction.user.id);
-  await interaction.editReply(`Payment verified. Package and receipt delivered to <@${order.recipientId}> by DM.`);
+  await interaction.editReply(delivered ? `Payment verified. Package and receipt delivered to <@${order.recipientId}> by DM.` : supportDeliveryMessage(order));
 }
 
 async function reviewManualPayment(interaction: ButtonInteraction, orderId: string, confirm: boolean): Promise<void> {
@@ -605,9 +603,9 @@ async function reviewManualPayment(interaction: ButtonInteraction, orderId: stri
     return;
   }
   await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
-  await deliverOrder(interaction.client, order);
+  const delivered = await deliverOrder(interaction.client, order);
   await interaction.message.edit({ content: `${interaction.message.content}\nConfirmed by <@${interaction.user.id}>.`, components: [] });
-  await interaction.editReply("Payment confirmed and package delivered.");
+  await interaction.editReply(delivered ? "Payment confirmed and package delivered." : supportDeliveryMessage(order));
 }
 
 async function payWithCredits(interaction: ButtonInteraction, session: PurchaseSession): Promise<void> {
@@ -631,9 +629,9 @@ async function payWithCredits(interaction: ButtonInteraction, session: PurchaseS
   });
   await logCredit(interaction.client, debit).catch(console.error);
   try {
-    await deliverOrder(interaction.client, order);
+    const delivered = await deliverOrder(interaction.client, order);
     purchases.delete(interaction.user.id);
-    await interaction.editReply(`Credits accepted. Package and receipt sent to <@${order.recipientId}> by DM.`);
+    await interaction.editReply(delivered ? `Credits accepted. Package and receipt sent to <@${order.recipientId}> by DM.` : supportDeliveryMessage(order));
   } catch (error) {
     if (order.status === "paid") {
       let refund!: CreditEntry;
@@ -648,33 +646,38 @@ async function payWithCredits(interaction: ButtonInteraction, session: PurchaseS
   }
 }
 
-async function deliverOrder(client: Client, order: PackageOrder): Promise<void> {
+function supportDeliveryMessage(order: PackageOrder): string {
+  return `Payment confirmed, but automatic DM delivery could not complete. Please open a support ticket and provide order **${order.receipt ?? order.id}**. Do not pay again.`;
+}
+
+async function deliverOrder(client: Client, order: PackageOrder): Promise<boolean> {
   const record = await getPackage(order.packageId);
   if (!record || record.status !== "approved") throw new Error("Package is no longer available. Contact management for payment recovery.");
-  if (order.status === "delivered" || order.status === "sending") throw new Error("Order already processed or needs management recovery.");
+  if (["delivered", "delivery-pending", "sending"].includes(order.status)) throw new Error("Order already processed or needs management recovery.");
   const store = await loadStore();
   const receipt = order.receipt ?? createReceipt(store);
-  const template = await readJson<{ title: string; body: string }>(projectPath("data", "packageDeliveryMessage.json"));
-  const recipient = await client.users.fetch(order.recipientId);
-  const dm = new ContainerBuilder().clearAccentColor().addTextDisplayComponents(
-    new TextDisplayBuilder().setContent(`## ${replaceTokens(template.title, record, order, receipt)}\n${replaceTokens(template.body, record, order, receipt)}`),
-  );
-  const deliveryFiles = record.deliveryFiles.map((file) => new AttachmentBuilder(projectPath(file.path), { name: file.name }));
-  for (const file of record.deliveryFiles) dm.addFileComponents(new FileBuilder().setURL(`attachment://${file.name}`));
   order.receipt = receipt;
   order.status = "sending";
   await updateStore(current => { current.orders[order.id] = order; return current; });
-  try { await recipient.send({ flags: [MessageFlags.IsComponentsV2], components: [dm], files: deliveryFiles, allowedMentions: { parse: [] } }); }
-  catch (error) { order.status = "paid"; await updateStore(current => { current.orders[order.id] = order; return current; }); throw error; }
-  order.status = "delivered";
-  order.receipt = receipt;
-  await updateStore((current) => ({
+  let delivered = false;
+  try {
+    const template = await readJson<{ title: string; body: string }>(projectPath("data", "packageDeliveryMessage.json"));
+    const recipient = await client.users.fetch(order.recipientId);
+    const dm = new ContainerBuilder().clearAccentColor().addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(`## ${replaceTokens(template.title, record, order, receipt)}\n${replaceTokens(template.body, record, order, receipt)}`),
+    );
+    const deliveryFiles = record.deliveryFiles.map(file => new AttachmentBuilder(projectPath(file.path), { name: file.name }));
+    for (const file of record.deliveryFiles) dm.addFileComponents(new FileBuilder().setURL(`attachment://${file.name}`));
+    await recipient.send({ flags: [MessageFlags.IsComponentsV2], components: [dm], files: deliveryFiles, allowedMentions: { parse: [] } });
+    delivered = true;
+  } catch (error) {
+    console.error(`Package delivery requires support (${receipt}):`, error);
+  }
+  order.status = delivered ? "delivered" : "delivery-pending";
+  await updateStore(current => ({
     ...current,
     orders: { ...current.orders, [order.id]: order },
-    packages: {
-      ...current.packages,
-      [record.id]: record.saleType === "singular" ? { ...record, status: "sold" } : record,
-    },
+    packages: { ...current.packages, [record.id]: record.saleType === "singular" ? { ...record, status: "sold" } : record },
   }));
   if (record.saleType === "singular" && record.listingMessageId) {
     const channel = await client.channels.fetch(record.listingThreadId ?? config.packages.listingChannels[record.field]).catch(() => null);
@@ -682,7 +685,8 @@ async function deliverOrder(client: Client, order: PackageOrder): Promise<void> 
     else if (channel?.isTextBased() && "messages" in channel) await channel.messages.delete(record.listingMessageId).catch(console.error);
   }
   if (record.customizable) await createCustomizationTicket(client, record, order).catch(error => console.error("Customization ticket failed:", receipt, error));
-  await logPackage(client, `## Package Purchased\n**Package:** ${record.title}\n**Order:** ${receipt}\n**Buyer:** <@${order.buyerId}>\n**Recipient:** <@${order.recipientId}>\n**Payment:** ${order.payment} · ${order.amount} R$`).catch(console.error);
+  await logPackage(client, `## Package Purchased\n**Package:** ${record.title}\n**Order:** ${receipt}\n**Buyer:** <@${order.buyerId}>\n**Recipient:** <@${order.recipientId}>\n**Payment:** ${order.payment} · ${order.amount} R$\n**Delivery:** ${delivered ? "Sent by DM" : "Pending — support ticket required"}`).catch(console.error);
+  return delivered;
 }
 
 async function createCustomizationTicket(client: Client, record: PackageRecord, order: PackageOrder): Promise<void> {
@@ -789,7 +793,11 @@ function buildPrivateReviewPayload(record: PackageRecord) {
 
 function buildListingPayload(record: PackageRecord) {
   const container = new ContainerBuilder().clearAccentColor()
-    .addTextDisplayComponents(new TextDisplayBuilder().setContent(`## ${record.title}\n- **Packer:** <@${record.requestedBy}>\n- **Product:** ${record.product}\n- **Description/Contents:**\n${record.description}\n- **Price:** ${record.price} Rs$\n- **Customizable:** ${record.customizable ? "Yes" : "No"}\n- **Sale type:** ${record.saleType === "singular" ? "Singular Sale" : "Multiple Sales"}`));
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(`## ${record.title}\n- **Packer:** <@${record.requestedBy}>\n- **Product:** ${record.product}\n- **Description/Contents:**`));
+  for (const chunk of record.description.match(/[\s\S]{1,1900}/g) ?? ["No description provided."]) {
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(chunk));
+  }
+  container.addTextDisplayComponents(new TextDisplayBuilder().setContent(`- **Price:** ${record.price}R$\n- **Customizable:** ${record.customizable ? "Yes" : "No"}`));
   container.addActionRowComponents(
     new ActionRowBuilder<ButtonBuilder>().addComponents(
       new ButtonBuilder().setCustomId(`pkg:buy:${record.id}`).setLabel("Claim/Purchase Package").setStyle(ButtonStyle.Primary),
@@ -933,20 +941,6 @@ async function logPackage(client: Client, text: string): Promise<void> {
   await channel.send({ flags: [MessageFlags.IsComponentsV2], components: [new ContainerBuilder().clearAccentColor().addTextDisplayComponents(new TextDisplayBuilder().setContent(text))], allowedMentions: { parse: [] } });
 }
 
-async function resumeCheckout(interaction: ChatInputCommandInteraction): Promise<void> {
-  const store = await loadStore();
-  const orderId = interaction.options.getString("order");
-  const order = Object.values(store.orders).filter(item => item.buyerId === interaction.user.id && item.payment === "roblox" && ["awaiting-payment", "paid"].includes(item.status) && (!orderId || item.id === orderId)).sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
-  if (!order) return ephemeralMessage(interaction, "You have no unfinished Roblox payment.");
-  const key = randomBytes(6).toString("hex");
-  order.checkoutKey = key;
-  await updateStore(current => { current.orders[order.id] = order; return current; });
-  purchases.set(interaction.user.id, { packageId: order.packageId, key, kind: order.gift ? "gift" : "personal", recipientId: order.recipientId, orderId: order.id });
-  const row = new ActionRowBuilder<ButtonBuilder>().addComponents(new ButtonBuilder().setCustomId(`pkg:paid:${key}`).setLabel("I've Paid / Retry Delivery").setStyle(ButtonStyle.Success));
-  if (order.status === "awaiting-payment" && Date.parse(order.expiresAt ?? "") > Date.now() && !order.shirtClosed && order.shirtUrl) row.addComponents(new ButtonBuilder().setLabel("Purchase").setStyle(ButtonStyle.Link).setURL(order.shirtUrl));
-  await interaction.reply({ flags: [MessageFlags.Ephemeral, MessageFlags.IsComponentsV2], components: [new ContainerBuilder().clearAccentColor().addTextDisplayComponents(new TextDisplayBuilder().setContent(`## Resume Package Payment\nOrder: ${order.id}\n**Amount:** ${order.amount} R$\nIf you already paid, verify the payment without buying again.`)).addActionRowComponents(row)] });
-}
-
 async function checkOrderSale(order: PackageOrder, store: PackageStore): Promise<string | undefined> {
   if (!order.assetId || !order.robloxId || !order.expiresAt) return;
   return findSale({ assetId: order.assetId, robloxId: order.robloxId, amount: order.amount, start: order.createdAt, end: order.closedAt ?? order.expiresAt, used: new Set(Object.values(store.orders).flatMap(item => item.transactionId ? [item.transactionId] : [])) });
@@ -960,8 +954,9 @@ async function retireShirt(order: PackageOrder): Promise<void> {
   await updateStore(current => { current.orders[order.id] = order; return current; });
 }
 
-// Expired or interrupted checkouts remain reserved until management reconciles them.
-// This prevents delayed Roblox sales from causing double sales of singular packages.
+// Keep closed, unpaid shirts reserved for 24 hours to allow delayed sales to appear.
+const salesGraceMs = 24 * 60 * 60 * 1000;
+
 export function startPackageMaintenance(client: Client): void {
   const sweep = async () => {
     if (packageBusy) return;
@@ -969,40 +964,40 @@ export function startPackageMaintenance(client: Client): void {
     try {
       const store = await loadStore();
       for (const order of Object.values(store.orders)) {
-        if (!order.assetId || order.shirtClosed || !["preparing", "awaiting-payment", "delivered", "paid", "retired", "cancelled"].includes(order.status)) continue;
-        if (["preparing", "awaiting-payment"].includes(order.status) && Date.parse(order.expiresAt ?? "") > Date.now()) continue;
+        if (!order.assetId || order.payment !== "roblox") continue;
+        const unpaid = ["preparing", "awaiting-payment", "retired"].includes(order.status);
+        if (unpaid && order.status !== "retired" && Date.parse(order.expiresAt ?? "") > Date.now()) continue;
+        if (!unpaid && !["delivered", "delivery-pending", "paid", "sending", "cancelled"].includes(order.status)) continue;
         try {
           await retireShirt(order);
-          if (["preparing", "awaiting-payment"].includes(order.status)) console.warn(`Checkout expired: ${order.id}. Reconcile sales before release.`);
-        } catch (error) { console.error("Payment shirt maintenance:", error); }
+          if (!unpaid || !order.closedAt || Date.now() - Date.parse(order.closedAt) < salesGraceMs) continue;
+          const sale = await checkOrderSale(order, await loadStore());
+          if (sale) {
+            order.transactionId = sale;
+            order.status = "paid";
+            await updateStore(current => { current.orders[order.id] = order; return current; });
+            const record = await getPackage(order.packageId);
+            if (record?.status === "approved") {
+              await deliverOrder(client, order);
+            } else {
+              // A late payment on an already-sold listing must be resolved by staff, not delivered twice.
+              order.receipt ??= createReceipt(await loadStore());
+              order.status = "delivery-pending";
+              await updateStore(current => { current.orders[order.id] = order; return current; });
+              await logPackage(client, `## Package Purchased\n**Package:** ${record?.title ?? order.packageId}\n**Order:** ${order.receipt}\n**Buyer:** <@${order.buyerId}>\n**Recipient:** <@${order.recipientId}>\n**Payment:** ${order.amount} R$\n**Delivery:** Late payment — staff reconciliation required`).catch(console.error);
+            }
+          } else {
+            order.status = "cancelled";
+            await updateStore(current => { current.orders[order.id] = order; return current; });
+            console.log(`Expired package checkout released: ${order.id}`);
+          }
+        } catch (error) { console.error("Payment shirt maintenance:", order.id, error); }
       }
     } finally { packageBusy = false; }
   };
   const timer = setInterval(() => void sweep().catch(console.error), 60000);
   timer.unref();
   void sweep().catch(console.error);
-}
-
-async function releaseCheckout(interaction: ChatInputCommandInteraction): Promise<void> {
-  if (!isReviewer(interaction)) return ephemeralMessage(interaction, "Only package management can release expired checkouts.");
-  const store = await loadStore();
-  const order = store.orders[interaction.options.getString("order", true)];
-  if (!order || order.payment !== "roblox" || !["awaiting-payment", "preparing", "retired"].includes(order.status)) return ephemeralMessage(interaction, "That checkout cannot be released.");
-  if (Date.parse(order.expiresAt ?? "") > Date.now()) return ephemeralMessage(interaction, "Wait until the checkout expires before releasing it.");
-  await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
-  await retireShirt(order);
-  const sale = await checkOrderSale(order, store);
-  if (sale) {
-    order.transactionId = sale;
-    order.status = "paid";
-    await updateStore(current => { current.orders[order.id] = order; return current; });
-    await interaction.editReply("Payment found. The buyer can use /package resume with this checkout ID to retrieve their files. The checkout was not released.");
-    return;
-  }
-  order.status = "cancelled";
-  await updateStore(current => { current.orders[order.id] = order; return current; });
-  console.warn("Package checkout event:", order.id);
-  await interaction.editReply("No matching sale was found. Checkout released. Check late or mismatched transactions manually.");
 }
 
 function applyCreditChange(store: PackageStore, userId: string, actorId: string, kind: CreditEntry["kind"], amount: number, reference?: string): CreditEntry {

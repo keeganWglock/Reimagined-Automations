@@ -80,6 +80,7 @@ export async function findSale(options: { assetId: string; robloxId: string; amo
     if (!result.nextPageCursor || result.data.some(sale => Date.parse(sale.created ?? "") < Date.parse(options.start))) return;
     cursor = result.nextPageCursor;
   }
+  throw new Error("Roblox sales history exceeded the verification page limit. Checkout remains reserved.");
 }
 
 export async function getGroupFunds(): Promise<number> {

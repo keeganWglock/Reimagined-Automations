@@ -172,6 +172,7 @@ async function handleContinue(interaction: ButtonInteraction): Promise<void> {
   }
 
   await interaction.deferUpdate();
+  await interaction.editReply(ephemeralContainerEdit({ title: "Verification", body: "Confirming your linked account and updating your roles..." }));
   const existing = await lookupLink(interaction.user.id);
   if (!existing.linked || !existing.robloxId) {
     await interaction.editReply(
@@ -183,8 +184,15 @@ async function handleContinue(interaction: ButtonInteraction): Promise<void> {
     return;
   }
 
-  const result = await completeVerification(interaction.guild, interaction.user.id, existing.robloxId);
-  await interaction.editReply(ephemeralContainerEdit(result));
+  try {
+    const result = await completeVerification(interaction.guild, interaction.user.id, existing.robloxId);
+    await interaction.editReply(ephemeralContainerEdit(result));
+  } catch (error) {
+    const code = Number((error as { code?: string | number })?.code);
+    if (code !== 50013 && code !== 10011) throw error;
+    console.error(`Verification role update failed (${code}) for ${interaction.user.id}. Check configured role IDs and bot hierarchy.`);
+    await interaction.editReply(ephemeralContainerEdit({ title: "Verification", body: "Your Roblox account is linked, but I could not update your server roles. Ask management to check the configured roles, Manage Roles permission and bot role hierarchy." }));
+  }
 }
 
 async function startVerificationSession(
@@ -388,7 +396,7 @@ async function getRobloxUsername(robloxId: string): Promise<string | null> {
   }
 
   try {
-    const response = await fetch(`https://users.roblox.com/v1/users/${robloxId}`);
+    const response = await fetch(`https://users.roblox.com/v1/users/${robloxId}`, { signal: AbortSignal.timeout(10000) });
     if (!response.ok) {
       return null;
     }
