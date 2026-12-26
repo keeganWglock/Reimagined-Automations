@@ -1,4 +1,5 @@
 import { randomInt } from "node:crypto";
+import { request as httpsRequest } from "node:https";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import {
   ActionRowBuilder, ChannelType, MessageFlags,
@@ -163,34 +164,49 @@ async function createTranscript(ticket: Ticket, botId: string, channelId: string
   const endpoint = new URL("https://api.cookie-api.com/api/transcript");
   endpoint.searchParams.set("channel_id", channelId);
   type TranscriptResponse = { success?: boolean; url?: string; errors?: { id?: string; code?: number; message?: string }[] } | null;
-  const botToken = `{BOT:${botId}}`;
-  async function send(form = false): Promise<{ response: Response; result: TranscriptResponse }> {
-    // The documented request uses a query parameter and JSON body. Some API
-    // parsers may also accept URL-encoded fields; only try that on a missing-field error.
-    const contentType = form ? "application/x-www-form-urlencoded" : "application/json";
-    const body = form ? new URLSearchParams({ channel_id: channelId, bot_token: botToken }).toString() : JSON.stringify({ bot_token: botToken });
-    console.info(`RD transcript v3: POST ${endpoint.pathname}${endpoint.search} (${form ? "form fallback" : "JSON"}) for ${ticket.id}`);
-    const response = await fetch(endpoint.href, {
-      method: "POST", headers: { Authorization: key!, "Content-Type": contentType, Accept: "application/json" },
-      body, signal: AbortSignal.timeout(30000), redirect: "error",
+  // Registered-bot authentication is the default. Direct token authentication is
+  // documented by Cookie API, but must be explicitly enabled by the operator.
+  const direct = process.env.COOKIE_API_USE_DIRECT_TOKEN?.trim().toLowerCase() === "true";
+  const botToken = direct ? (process.env.DISCORD_TOKEN?.trim() || process.env.BOT_TOKEN?.trim()) : `{BOT:${botId}}`;
+  if (!botToken) throw new Error("Cookie API direct token mode requires DISCORD_TOKEN or BOT_TOKEN.");
+  // Use the documented V1 query parameter and JSON body. Send a fixed-length
+  // HTTP/1.1 request instead of fetch or form encoding.
+  const body = Buffer.from(JSON.stringify({ bot_token: botToken }), "utf8");
+  console.info(`RD transcript v4: POST ${endpoint.pathname}${endpoint.search} (JSON, ${direct ? "direct token" : "registered bot"}) for ${ticket.id}`);
+  const { status, result } = await new Promise<{ status: number; result: TranscriptResponse }>((resolve, reject) => {
+    const fail = () => reject(new Error("Cookie API HTTPS request failed or timed out. The ticket has been retained."));
+    const req = httpsRequest(endpoint, {
+      method: "POST", agent: false, signal: AbortSignal.timeout(30000),
+      headers: { Authorization: key, "Content-Type": "application/json", "Content-Length": body.length, Accept: "application/json" },
+    }, res => {
+      const chunks: Buffer[] = [];
+      let size = 0;
+      res.on("data", (chunk: Buffer) => {
+        size += chunk.length;
+        if (size > 1024 * 1024) { res.destroy(); fail(); return; }
+        chunks.push(chunk);
+      });
+      res.on("error", fail);
+      res.on("aborted", fail);
+      res.on("end", () => {
+        let result: TranscriptResponse = null;
+        try { result = JSON.parse(Buffer.concat(chunks).toString("utf8")) as TranscriptResponse; } catch { /* Report HTTP status without leaking the body. */ }
+        resolve({ status: res.statusCode ?? 0, result });
+      });
     });
-    const result = await response.json().catch(() => null) as TranscriptResponse;
-    return { response, result };
-  }
-  let { response, result } = await send();
-  if (response.status === 400 && Array.isArray(result?.errors) && result.errors.some(error => error?.code === 100301)) {
-    console.warn("RD transcript v3: Cookie API rejected required fields in the documented request; trying form encoding once.");
-    ({ response, result } = await send(true));
-  }
-  if (!response.ok || !result?.success || typeof result.url !== "string" || !result.url) {
+    req.on("error", fail);
+    req.end(body);
+  });
+  const ok = status >= 200 && status < 300;
+  if (!ok || !result?.success || typeof result.url !== "string" || !result.url) {
     const codes = Array.isArray(result?.errors) ? result.errors.map(error => error?.code).filter(code => Number.isSafeInteger(code)).join(", ") : "";
     // Report only allowlisted parameter names and validated correlation IDs, never secrets.
     for (const error of Array.isArray(result?.errors) ? result.errors : []) {
       const correlation = typeof error?.id === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(error.id) ? error.id : "unavailable";
       const fields = typeof error?.message === "string" ? [...new Set(error.message.match(/\b(?:channel_id|bot_token|bot_id|title|description|name_in_url|password)\b/gi) ?? [])].join(", ") : "";
-      console.warn(`RD transcript v3: API code ${Number.isSafeInteger(error?.code) ? error.code : "unknown"}; reported fields: ${fields || "none"}; request ID: ${correlation}`);
+      console.warn(`RD transcript v4: API code ${Number.isSafeInteger(error?.code) ? error.code : "unknown"}; reported fields: ${fields || "none"}; request ID: ${correlation}`);
     }
-    throw new Error(`Cookie API returned HTTP ${response.status}${codes ? ` (API code ${codes})` : ""}${response.ok ? ": no successful transcript URL" : ""}.`);
+    throw new Error(`Cookie API returned HTTP ${status}${codes ? ` (API code ${codes})` : ""}${ok ? ": no successful transcript URL" : ""}.`);
   }
   const url = new URL(result.url);
   if (url.protocol !== "https:" || !["www.cookie-api.com", "cookie-api.com"].includes(url.hostname) || !url.pathname.startsWith("/transcripts/")) throw new Error("Cookie API returned an unexpected transcript URL.");
