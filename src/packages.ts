@@ -10,6 +10,7 @@ import {
   ButtonBuilder,
   ButtonStyle,
   ChannelType,
+  ChannelFlags,
   ContainerBuilder,
   FileUploadBuilder,
   FileBuilder,
@@ -61,6 +62,7 @@ type PackageRecord = {
   createdAt: string;
   reviewMessageId?: string;
   listingMessageId?: string;
+  listingThreadId?: string;
 };
 
 type PackageOrder = {
@@ -84,10 +86,23 @@ type PackageOrder = {
   createdAt: string;
 };
 
+export type CreditEntry = {
+  id: string;
+  userId: string;
+  actorId: string;
+  kind: "add" | "remove" | "purchase" | "refund";
+  amount: number;
+  before: number;
+  after: number;
+  createdAt: string;
+  reference?: string;
+};
+
 type PackageStore = {
   packages: Record<string, PackageRecord>;
   orders: Record<string, PackageOrder>;
   credits: Record<string, number>;
+  creditHistory: CreditEntry[];
 };
 
 type RequestPanel = { title: string; body: string; buttonLabel: string; messageId?: string };
@@ -113,24 +128,11 @@ export const packageCommands = [
     .addSubcommand(command => command.setName("release").setDescription("Release an expired checkout after reviewing sales (management only).")
       .addStringOption(option => option.setName("order").setDescription("Checkout ID from the package logs").setRequired(true)))
     .toJSON(),
-  new SlashCommandBuilder()
-    .setName("credits")
-    .setDescription("View or manage package-store credits.")
-    .addSubcommand((subcommand) => subcommand.setName("balance").setDescription("View your credit balance."))
-    .addSubcommand((subcommand) =>
-      subcommand
-        .setName("grant")
-        .setDescription("Grant credits to a member (management only).")
-        .addUserOption((option) => option.setName("member").setDescription("Member receiving credits.").setRequired(true))
-        .addIntegerOption((option) =>
-          option.setName("amount").setDescription("Credits to add.").setRequired(true).setMinValue(1).setMaxValue(1_000_000),
-        ),
-    )
-    .toJSON(),
+
 ];
 
 export function isPackageInteraction(interaction: Interaction): boolean {
-  if (interaction.isChatInputCommand()) return ["credits", "package"].includes(interaction.commandName);
+  if (interaction.isChatInputCommand()) return interaction.commandName === "package";
   if (interaction.isButton() || interaction.isAnySelectMenu() || interaction.isModalSubmit()) {
     return interaction.customId.startsWith("pkg:");
   }
@@ -184,7 +186,6 @@ async function routePackageInteraction(interaction: Interaction): Promise<void> 
       if (interaction.options.getSubcommand() === "release") await releaseCheckout(interaction);
       else await resumeCheckout(interaction);
     }
-    else await handleCreditsCommand(interaction);
     return;
   }
   if (interaction.isModalSubmit()) {
@@ -361,13 +362,13 @@ async function handlePackageModal(interaction: ModalSubmitInteraction): Promise<
       await ephemeralMessage(interaction, "Package review is not configured yet. Ask management to set packages.reviewChannel in src/config.ts.");
       return;
     }
+    await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
     const reviewChannel = await interaction.client.channels.fetch(config.packages.reviewChannel).catch(() => null);
     if (!reviewChannel || reviewChannel.type !== ChannelType.GuildText || reviewChannel.guildId !== config.guildId || reviewChannel.permissionsFor(reviewChannel.guild.roles.everyone)?.has(PermissionFlagsBits.ViewChannel)) {
       await ephemeralMessage(interaction, "The configured package review channel is unavailable. Please contact management.");
       return;
     }
 
-    await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
     const packageId = randomBytes(7).toString("hex");
     const packageDir = projectPath("data", "package-files", packageId);
     const posted: Message[] = [];
@@ -396,7 +397,6 @@ async function handlePackageModal(interaction: ModalSubmitInteraction): Promise<
       await updateStore((store) => ({ ...store, packages: { ...store.packages, [record.id]: record } }));
       saved = true;
       firstSteps.delete(`${interaction.user.id}:${id}`);
-      await logPackage(interaction.client, `## Package Submitted\n**Package:** ${record.title}\n**Packer:** <@${record.requestedBy}>`).catch(console.error);
       await interaction.editReply("Your package was submitted for management review.");
     } catch (error) {
       if (!saved) {
@@ -424,31 +424,53 @@ async function handlePackageModal(interaction: ModalSubmitInteraction): Promise<
     await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
     await interaction.message?.edit({ components: [buildReviewPayload(record).components![0] as ContainerBuilder] }).catch(() => undefined);
     await notifyRequester(interaction.client, record, "packageDenialMessage.json", { reason });
-    await logPackage(interaction.client, `## Package Denied\n**Package:** ${record.title}\n**Reviewer:** <@${interaction.user.id}>\n**Reason:** ${reason}`).catch(console.error);
     await interaction.editReply("Package denied and the requester was notified.");
   }
 }
 
 async function approvePackage(interaction: ButtonInteraction, record: PackageRecord): Promise<void> {
+  await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
   const targetId = config.packages.listingChannels[record.field];
   if (!validSnowflake(targetId)) {
-    await ephemeralMessage(interaction, `Set the ${record.field} listing channel in src/config.ts before approving this request.`);
+    await interaction.editReply(`Set the ${record.field} listing channel in src/config.ts before approving this request.`);
     return;
   }
-  const channel = await interaction.client.channels.fetch(targetId).catch(() => null);
-  if (!channel || channel.type !== ChannelType.GuildText || channel.guildId !== config.guildId) {
-    await ephemeralMessage(interaction, `The configured ${record.field} listing channel is unavailable.`);
+  const channel = await interaction.client.channels.fetch(targetId).catch(error => {
+    console.error(`Listing channel ${targetId}:`, error);
+    return null;
+  });
+  if (!channel || !("guildId" in channel) || channel.guildId !== config.guildId) {
+    await interaction.editReply(`The ${record.field} listing channel (${targetId}) cannot be accessed in this server. Check the ID and View Channel permission.`);
     return;
   }
-  await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
+  const payload = buildListingPayload(record);
+  try {
+    if (channel.type === ChannelType.GuildForum || channel.type === ChannelType.GuildMedia) {
+      const tag = channel.availableTags.find(tag => !tag.moderated);
+      const thread = await channel.threads.create({
+        name: record.title.slice(0, 100),
+        message: payload,
+        ...(channel.flags.has(ChannelFlags.RequireTag) && tag ? { appliedTags: [tag.id] } : {}),
+      });
+      record.listingThreadId = thread.id;
+      record.listingMessageId = thread.id;
+    } else if (channel.isSendable()) {
+      const listing = await channel.send(payload);
+      record.listingMessageId = listing.id;
+    } else {
+      await interaction.editReply(`The ${record.field} listing channel is not a text, thread, or forum channel.`);
+      return;
+    }
+  } catch (error) {
+    console.error(`Unable to post package to ${targetId}:`, error);
+    await interaction.editReply(`Cannot post to <#${targetId}>. Check Send Messages, Attach Files, forum tags, and thread permissions.`);
+    return;
+  }
   record.status = "approved";
-  const listing = await channel.send(buildListingPayload(record));
-  record.listingMessageId = listing.id;
   await updateStore((store) => ({ ...store, packages: { ...store.packages, [record.id]: record } }));
   await interaction.message.edit({ components: buildReviewPayload(record).components }).catch(console.error);
-  await notifyRequester(interaction.client, record, "packageApproveMessage.json");
-  await logPackage(interaction.client, `## Package Approved\n**Package:** ${record.title}\n**Packer:** <@${record.requestedBy}>\n**Reviewer:** <@${interaction.user.id}>`).catch(console.error);
-  await interaction.editReply(`Approved and posted to <#${channel.id}>.`);
+  await notifyRequester(interaction.client, record, "packageApproveMessage.json").catch(console.error);
+  await interaction.editReply(`Approved and posted to <#${record.listingThreadId ?? channel.id}>.`);
 }
 
 async function showRecipientForm(interaction: ButtonInteraction, record: PackageRecord, key: string): Promise<void> {
@@ -523,10 +545,10 @@ async function showRobloxPayment(interaction: ButtonInteraction, chooseAnother: 
         order.status = "awaiting-payment";
         await updateStore(current => { current.orders[next.id] = next; return current; });
       } catch (error) {
-        await logPackage(interaction.client, `## Checkout Setup Failed\n**Checkout:** ${order.id}\n**Buyer:** <@${order.buyerId}>\n**Asset:** ${assetId}\nReview the shirt and release this checkout if no payment occurred.`).catch(console.error);
+        console.warn("Package checkout event:", order.id);
         throw error;
       }
-      await logPackage(interaction.client, `## Package Checkout\n**Checkout:** ${order.id}\n**Package:** ${record.title}\n**Buyer:** <@${order.buyerId}>\n**Asset:** ${assetId}\n**Amount:** ${amount} R$`).catch(console.error);
+      console.warn("Package checkout event:", order.id);
     }
     if (!order?.shirtUrl) throw new Error("Payment shirt is missing.");
     const container = new ContainerBuilder().clearAccentColor()
@@ -561,7 +583,7 @@ async function verifyRobloxPayment(interaction: ButtonInteraction): Promise<void
   }
   try { await deliverOrder(interaction.client, order); }
   catch (error) {
-    await logPackage(interaction.client, `## Package Delivery Failed\n**Checkout:** ${order.id}\n**Buyer:** <@${order.buyerId}>\n**Recipient:** <@${order.recipientId}>`).catch(console.error);
+    console.warn("Package checkout event:", order.id);
     await interaction.editReply("Payment was verified, but delivery could not complete. Enable recipient DMs and use /package resume, or contact management. Do not pay again.");
     return;
   }
@@ -601,21 +623,27 @@ async function payWithCredits(interaction: ButtonInteraction, session: PurchaseS
     recipientId: session.recipientId, gift: session.kind === "gift", payment: "credits",
     status: "paid", amount: record.price, createdAt: new Date().toISOString(),
   };
-  await updateStore((current) => ({
-    ...current,
-    credits: { ...current.credits, [interaction.user.id]: (current.credits[interaction.user.id] ?? 0) - record.price },
-    orders: { ...current.orders, [order.id]: order },
-  }));
+  let debit!: CreditEntry;
+  await updateStore(current => {
+    debit = applyCreditChange(current, order.buyerId, order.buyerId, "purchase", record.price, order.id);
+    current.orders[order.id] = order;
+    return current;
+  });
+  await logCredit(interaction.client, debit).catch(console.error);
   try {
     await deliverOrder(interaction.client, order);
     purchases.delete(interaction.user.id);
     await interaction.editReply(`Credits accepted. Package and receipt sent to <@${order.recipientId}> by DM.`);
   } catch (error) {
-    if (order.status === "paid") await updateStore((current) => ({
-      ...current,
-      credits: { ...current.credits, [interaction.user.id]: (current.credits[interaction.user.id] ?? 0) + record.price },
-      orders: { ...current.orders, [order.id]: { ...order, status: "cancelled" } },
-    }));
+    if (order.status === "paid") {
+      let refund!: CreditEntry;
+      await updateStore(current => {
+        refund = applyCreditChange(current, order.buyerId, order.buyerId, "refund", record.price, order.id);
+        current.orders[order.id] = { ...order, status: "cancelled" };
+        return current;
+      });
+      await logCredit(interaction.client, refund).catch(console.error);
+    }
     throw error;
   }
 }
@@ -649,10 +677,11 @@ async function deliverOrder(client: Client, order: PackageOrder): Promise<void> 
     },
   }));
   if (record.saleType === "singular" && record.listingMessageId) {
-    const channel = await client.channels.fetch(config.packages.listingChannels[record.field]).catch(() => null);
-    if (channel?.type === ChannelType.GuildText) await channel.messages.delete(record.listingMessageId).catch(console.error);
+    const channel = await client.channels.fetch(record.listingThreadId ?? config.packages.listingChannels[record.field]).catch(() => null);
+    if (record.listingThreadId && channel?.isThread()) await channel.delete().catch(console.error);
+    else if (channel?.isTextBased() && "messages" in channel) await channel.messages.delete(record.listingMessageId).catch(console.error);
   }
-  if (record.customizable) await createCustomizationTicket(client, record, order).catch(async error => { console.error(error); await logPackage(client, `## Customization Ticket Failed\n**Order:** ${receipt}\nCreate the ticket manually.`).catch(console.error); });
+  if (record.customizable) await createCustomizationTicket(client, record, order).catch(error => console.error("Customization ticket failed:", receipt, error));
   await logPackage(client, `## Package Purchased\n**Package:** ${record.title}\n**Order:** ${receipt}\n**Buyer:** <@${order.buyerId}>\n**Recipient:** <@${order.recipientId}>\n**Payment:** ${order.payment} · ${order.amount} R$`).catch(console.error);
 }
 
@@ -678,23 +707,6 @@ async function createCustomizationTicket(client: Client, record: PackageRecord, 
     ],
   });
   await ticket.send(`Customization ticket for **${record.title}**. Buyer: <@${order.buyerId}>. Recipient: <@${order.recipientId}>. Order: ${order.receipt}.`);
-}
-
-async function handleCreditsCommand(interaction: ChatInputCommandInteraction): Promise<void> {
-  if (interaction.options.getSubcommand() === "balance") {
-    const store = await loadStore();
-    await interaction.reply({ content: `Your package credit balance is **${store.credits[interaction.user.id] ?? 0} Rs$**.`, flags: [MessageFlags.Ephemeral] });
-    return;
-  }
-  const member = interaction.options.getUser("member", true);
-  const amount = interaction.options.getInteger("amount", true);
-  if (!isReviewer(interaction)) {
-    await interaction.reply({ content: "Only package management can grant credits.", flags: [MessageFlags.Ephemeral] });
-    return;
-  }
-  await updateStore((store) => ({ ...store, credits: { ...store.credits, [member.id]: (store.credits[member.id] ?? 0) + amount } }));
-  await logPackage(interaction.client, `## Credits Granted\n**Member:** <@${member.id}>\n**Amount:** ${amount} R$\n**Staff:** <@${interaction.user.id}>`).catch(console.error);
-  await interaction.reply({ content: `Granted **${amount} Rs$** to <@${member.id}>.`, flags: [MessageFlags.Ephemeral] });
 }
 
 function buildRequestModal(): ModalBuilder {
@@ -869,7 +881,7 @@ function isReviewer(interaction: Interaction): boolean {
 
 async function ephemeralMessage(interaction: Interaction, text: string): Promise<void> {
   if (!interaction.isRepliable()) return;
-  if (interaction.deferred) await interaction.followUp({ content: text, flags: [MessageFlags.Ephemeral] });
+  if (interaction.deferred && !interaction.replied) await interaction.editReply({ content: text });
   else if (interaction.replied) await interaction.followUp({ content: text, flags: [MessageFlags.Ephemeral] });
   else await interaction.reply({ content: text, flags: [MessageFlags.Ephemeral] });
 }
@@ -879,7 +891,7 @@ function validSnowflake(value: string): boolean {
 }
 
 function normalizeStore(raw: Partial<PackageStore> | null): PackageStore {
-  return { packages: raw?.packages ?? {}, orders: raw?.orders ?? {}, credits: raw?.credits ?? {} };
+  return { packages: raw?.packages ?? {}, orders: raw?.orders ?? {}, credits: raw?.credits ?? {}, creditHistory: raw?.creditHistory ?? [] };
 }
 
 async function loadStore(): Promise<PackageStore> {
@@ -961,7 +973,7 @@ export function startPackageMaintenance(client: Client): void {
         if (["preparing", "awaiting-payment"].includes(order.status) && Date.parse(order.expiresAt ?? "") > Date.now()) continue;
         try {
           await retireShirt(order);
-          if (["preparing", "awaiting-payment"].includes(order.status)) await logPackage(client, `## Package Checkout Expired\n**Checkout:** ${order.id}\n**Buyer:** <@${order.buyerId}>\nUse /package release after reconciling the Roblox sales.`);
+          if (["preparing", "awaiting-payment"].includes(order.status)) console.warn(`Checkout expired: ${order.id}. Reconcile sales before release.`);
         } catch (error) { console.error("Payment shirt maintenance:", error); }
       }
     } finally { packageBusy = false; }
@@ -989,6 +1001,46 @@ async function releaseCheckout(interaction: ChatInputCommandInteraction): Promis
   }
   order.status = "cancelled";
   await updateStore(current => { current.orders[order.id] = order; return current; });
-  await logPackage(interaction.client, `## Checkout Released\n**Checkout:** ${order.id}\n**Staff:** <@${interaction.user.id}>`).catch(console.error);
+  console.warn("Package checkout event:", order.id);
   await interaction.editReply("No matching sale was found. Checkout released. Check late or mismatched transactions manually.");
+}
+
+function applyCreditChange(store: PackageStore, userId: string, actorId: string, kind: CreditEntry["kind"], amount: number, reference?: string): CreditEntry {
+  if (!Number.isSafeInteger(amount) || amount <= 0) throw new Error("Credit amount must be a positive whole number.");
+  const before = store.credits[userId] ?? 0;
+  const after = before + (kind === "add" || kind === "refund" ? amount : -amount);
+  if (!Number.isSafeInteger(after) || after < 0) throw new Error("Insufficient credits or invalid balance.");
+  const entry: CreditEntry = { id: randomBytes(12).toString("hex"), userId, actorId, kind, amount, before, after, createdAt: new Date().toISOString(), reference };
+  store.credits[userId] = after;
+  store.creditHistory.push(entry);
+  return entry;
+}
+
+export async function getCreditAccount(userId: string) {
+  const store = await loadStore();
+  const history = store.creditHistory.filter(entry => entry.userId === userId);
+  // Include old completed credit purchases from before the ledger existed, without counting new ones twice.
+  const recorded = new Set(history.filter(entry => entry.kind === "purchase").map(entry => entry.reference));
+  const legacyOrders = Object.values(store.orders).filter(order => order.buyerId === userId && order.payment === "credits" && order.status === "delivered" && !recorded.has(order.id));
+  const past = history.reduce((total, entry) => total + (entry.kind === "purchase" ? entry.amount : entry.kind === "refund" ? -entry.amount : 0), 0) + legacyOrders.reduce((total, order) => total + order.amount, 0);
+  return { balance: store.credits[userId] ?? 0, past, history, legacyOrders };
+}
+
+export async function changeCredits(client: Client, userId: string, actorId: string, kind: CreditEntry["kind"], amount: number, reference?: string): Promise<CreditEntry> {
+  let entry!: CreditEntry;
+  await updateStore(store => {
+    entry = applyCreditChange(store, userId, actorId, kind, amount, reference);
+    return store;
+  });
+  await logCredit(client, entry).catch(console.error);
+  return entry;
+}
+
+async function logCredit(client: Client, entry: CreditEntry): Promise<void> {
+  const id = config.commands.creditLogChannel;
+  if (!validSnowflake(id)) return;
+  const channel = await client.channels.fetch(id);
+  if (channel?.type !== ChannelType.GuildText || channel.guildId !== config.guildId || channel.permissionsFor(channel.guild.roles.everyone)?.has(PermissionFlagsBits.ViewChannel)) throw new Error("Credit log channel must be a private text channel in the configured guild.");
+  const body = `## Credit ${entry.kind[0].toUpperCase()}${entry.kind.slice(1)}\n**User:** <@${entry.userId}>\n**Processed by:** <@${entry.actorId}>\n**Initial amount:** ${entry.before}R$\n**Amount:** ${entry.amount}R$\n**Final amount:** ${entry.after}R$${entry.reference ? `\n**Reference:** ${entry.reference}` : ""}`;
+  await channel.send({ flags: [MessageFlags.IsComponentsV2], components: [new ContainerBuilder().clearAccentColor().addTextDisplayComponents(new TextDisplayBuilder().setContent(body))], allowedMentions: { parse: [] } });
 }

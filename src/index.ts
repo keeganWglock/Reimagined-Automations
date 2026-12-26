@@ -3,6 +3,7 @@ import {
   Client,
   Events,
   GatewayIntentBits,
+  MessageFlags,
   type ButtonInteraction,
   type GuildTextBasedChannel,
   type StringSelectMenuInteraction,
@@ -10,6 +11,7 @@ import {
 
 import "dotenv/config";
 import { refreshAffiliatesPanel } from "./affiliates.js";
+import { handlePrefixCommand, handleUtilityCommand, isUtilityCommand, utilityCommands } from "./commands.js";
 import { config } from "./config.js";
 import {
   dashboardIds,
@@ -53,7 +55,7 @@ if (!process.env.DOCK_API_KEY || !process.env.DOCK_PID) {
 }
 
 const client = new Client({
-  intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers],
+  intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent],
 });
 
 let emojis: EmojiMap = {};
@@ -135,7 +137,7 @@ client.once(Events.ClientReady, async (readyClient) => {
   });
 
   await startupTask("Command registration", async () => {
-    await registerEmbedCommands(token, clientId, packageCommands);
+    await registerEmbedCommands(token, clientId, [...packageCommands, ...utilityCommands]);
     console.log("Registered /embed and package commands");
   });
 
@@ -166,8 +168,22 @@ client.on(Events.GuildMemberAdd, async (member) => {
   }
 });
 
+client.on(Events.MessageCreate, message => {
+  void handlePrefixCommand(message, emojis).catch(error => console.error("Prefix command:", formatError(error)));
+});
+
+const handledInteractions = new Set<string>();
+
 client.on(Events.InteractionCreate, async (interaction) => {
+  if (interaction.guildId !== config.guildId || handledInteractions.has(interaction.id)) return;
+  handledInteractions.add(interaction.id);
+  const cleanup = setTimeout(() => handledInteractions.delete(interaction.id), 15 * 60 * 1000);
+  cleanup.unref();
   try {
+    if (interaction.isChatInputCommand() && isUtilityCommand(interaction)) {
+      await handleUtilityCommand(interaction, emojis);
+      return;
+    }
     if (isEmbedInteraction(interaction)) {
       await handleEmbedInteraction(interaction);
       return;
@@ -188,20 +204,21 @@ client.on(Events.InteractionCreate, async (interaction) => {
     }
   } catch (error) {
     console.error("Failed to handle interaction:", formatError(error));
-    if (interaction.isRepliable() && !interaction.replied && !interaction.deferred) {
-      await interaction.reply(
-        ephemeralContainerReply({
-          title: "Something went wrong",
-          body: "Please try again.",
-        }),
-      );
-    } else if (interaction.isRepliable() && interaction.deferred) {
-      await interaction.editReply(
-        ephemeralContainerEdit({
-          title: "Something went wrong",
-          body: "Please try again.",
-        }),
-      );
+    const code = Number((error as { code?: number | string })?.code);
+    // Discord rejected or already accepted the acknowledgement. Never send another initial reply.
+    if (code === 10062 || code === 40060) {
+      console.warn("Interaction acknowledgement failed; check that only one bot instance is running.");
+      return;
+    }
+    if (!interaction.isRepliable()) return;
+    try {
+      if (interaction.deferred && !interaction.replied) {
+        await interaction.editReply(ephemeralContainerEdit({ title: "Something went wrong", body: "Please try again." }));
+      } else if (!interaction.replied) {
+        await interaction.reply(ephemeralContainerReply({ title: "Something went wrong", body: "Please try again." }));
+      }
+    } catch (replyError) {
+      console.error("Unable to send interaction error response:", formatError(replyError));
     }
   }
 });
@@ -238,12 +255,13 @@ async function handleButton(interaction: ButtonInteraction): Promise<void> {
 async function handleInformationIndex(
   interaction: StringSelectMenuInteraction,
 ): Promise<void> {
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   const selected = interaction.values[0];
   const key = selected as keyof typeof informationIndex;
   const item = selected ? informationIndex[key] : undefined;
   if (!item) {
-    await interaction.reply(
-      ephemeralContainerReply({
+    await interaction.editReply(
+      ephemeralContainerEdit({
         title: `${emojiMention(emojis.warning)} Information Index`.trim(),
         body: "That information page is not available yet.",
       }),
@@ -252,9 +270,9 @@ async function handleInformationIndex(
     const document = policyDocuments[key as keyof typeof policyDocuments];
     const icon = emojiMention(emojis[item.emoji]);
     const body = icon ? document.body.replace(/^# /, `# ${icon} `) : document.body;
-    await interaction.reply(ephemeralContainerReply({ body }));
+    await interaction.editReply(ephemeralContainerEdit({ body }));
   }
-  await resetDashboardSelect(interaction.message, emojis);
+  await resetDashboardSelect(interaction.message, emojis).catch(error => console.error("Dashboard reset:", formatError(error)));
 }
 
 function formatError(error: unknown): string {
@@ -266,7 +284,7 @@ function formatError(error: unknown): string {
 }
 
 client.on(Events.Error, (error) => {
-  console.error("Discord client error:", error);
+  console.error("Discord client error:", formatError(error));
 });
 
 await client.login(token);

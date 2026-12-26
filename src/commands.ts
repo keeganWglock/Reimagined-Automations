@@ -1,0 +1,156 @@
+import {
+  AttachmentBuilder,
+  FileBuilder,
+  MessageFlags,
+  SlashCommandBuilder,
+  type ChatInputCommandInteraction,
+  type Message,
+} from "discord.js";
+import { config } from "./config.js";
+import { emojiMention, type EmojiMap } from "./emojis.js";
+import { chargedPrice, getGroupFunds } from "./packageRoblox.js";
+import { changeCredits, getCreditAccount } from "./packages.js";
+import { buildNoticeContainer, ephemeralContainerReply } from "./ui.js";
+
+const number = (amount: number) => amount.toLocaleString("en-US");
+const money = (amount: number) => `${number(amount)}R$`;
+const hasRole = (roles: readonly string[] | undefined, id: string) => Boolean(id && roles?.includes(id));
+
+function creditCommand(name: string) {
+  return new SlashCommandBuilder().setName(name).setDescription("View and manage store credits.")
+    .addSubcommand(command => command.setName("view").setDescription("View your or another member's credits.")
+      .addUserOption(option => option.setName("user").setDescription("Member to view (authorized role only).")))
+    .addSubcommand(command => command.setName("add").setDescription("Add credits to a member.")
+      .addUserOption(option => option.setName("user").setDescription("Member receiving credits.").setRequired(true))
+      .addIntegerOption(option => option.setName("amount").setDescription("Credits to add.").setRequired(true).setMinValue(1).setMaxValue(1000000)))
+    .addSubcommand(command => command.setName("remove").setDescription("Remove credits from a member.")
+      .addUserOption(option => option.setName("user").setDescription("Member losing credits.").setRequired(true))
+      .addIntegerOption(option => option.setName("amount").setDescription("Credits to remove.").setRequired(true).setMinValue(1).setMaxValue(1000000)))
+    .addSubcommand(command => command.setName("history").setDescription("View a member's credit history.")
+      .addUserOption(option => option.setName("user").setDescription("Member whose history to view.").setRequired(true)))
+    .toJSON();
+}
+
+export const utilityCommands = [
+  new SlashCommandBuilder().setName("funds").setDescription("View the Roblox group funds.").toJSON(),
+  new SlashCommandBuilder().setName("tax").setDescription("Calculate Roblox tax.")
+    .addIntegerOption(option => option.setName("input").setDescription("Robux amount before tax.").setRequired(true).setMinValue(1).setMaxValue(1000000000)).toJSON(),
+  creditCommand("credit"),
+  creditCommand("credits"),
+];
+
+export function isUtilityCommand(interaction: ChatInputCommandInteraction): boolean {
+  return utilityCommands.some(command => command.name === interaction.commandName);
+}
+
+export function taxNotice(amount: number) {
+  const net = Math.floor(amount * 70 / 100);
+  return {
+    title: "Tax Calculator",
+    body: `- **Input Amount:** ${number(amount)}R\n- **Tax (30%):** ${number(amount - net)}R\n- **Calculated Amount:** ${number(net)}R`,
+    footer: `To receive exactly ${number(amount)}R, the amount must be ${number(chargedPrice(amount))}R.`,
+  };
+}
+
+function publicNotice(options: Parameters<typeof buildNoticeContainer>[0]) {
+  return { flags: [MessageFlags.IsComponentsV2] as const, components: [buildNoticeContainer(options)], allowedMentions: { parse: [] as [] } };
+}
+
+async function fundsNotice() {
+  return { title: "Group Funds", body: `**Available Funds:** ${money(await getGroupFunds())}` };
+}
+
+export async function handleUtilityCommand(interaction: ChatInputCommandInteraction, emojis: EmojiMap): Promise<void> {
+  if (!interaction.inGuild() || interaction.guildId !== config.guildId) return;
+  const roles = interaction.member?.roles;
+  const roleIds = Array.isArray(roles) ? roles : roles?.cache.map(role => role.id);
+  if (interaction.commandName === "tax") {
+    await interaction.reply(publicNotice(taxNotice(interaction.options.getInteger("input", true))));
+    return;
+  }
+  if (interaction.commandName === "funds") {
+    if (!hasRole(roleIds, config.commands.fundsRole)) {
+      await interaction.reply(ephemeralContainerReply({ title: "Group Funds", body: "You do not have permission to use this command." }));
+      return;
+    }
+    await interaction.deferReply();
+    try {
+      await interaction.editReply(publicNotice(await fundsNotice()));
+    } catch (error) {
+      console.error("Funds lookup:", error);
+      await interaction.editReply(publicNotice({ title: "Group Funds", body: "Unable to retrieve group funds. Check the Roblox account permissions and checkout configuration." }));
+    }
+    return;
+  }
+  const action = interaction.options.getSubcommand();
+  const target = interaction.options.getUser("user") ?? interaction.user;
+  const requiredRole = action === "add" ? config.commands.creditAddRole : action === "remove" ? config.commands.creditRemoveRole : action === "history" ? config.commands.creditHistoryRole : config.commands.creditViewOthersRole;
+  if ((action !== "view" || target.id !== interaction.user.id) && !hasRole(roleIds, requiredRole)) {
+    await interaction.reply(ephemeralContainerReply({ title: "Credits", body: "You do not have permission to use this command." }));
+    return;
+  }
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  if (action === "add" || action === "remove") {
+    const amount = interaction.options.getInteger("amount", true);
+    try {
+      const entry = await changeCredits(interaction.client, target.id, interaction.user.id, action, amount);
+      const notice = { title: action === "add" ? "Credits Added" : "Credits Removed", body: `**User:** <@${target.id}>\n**Processed by:** <@${entry.actorId}>\n**Initial Amount:** ${money(entry.before)}\n**Amount:** ${money(entry.amount)}\n**Final Amount:** ${money(entry.after)}` };
+      await interaction.editReply(publicNotice(notice));
+      await target.send(publicNotice(notice)).catch(error => console.warn(`Could not DM credit adjustment to ${target.id}:`, error instanceof Error ? error.message : error));
+    } catch (error) {
+      console.error("Credit adjustment:", error);
+      await interaction.editReply(publicNotice({ title: "Credits", body: "Unable to adjust credits. Check the balance and try again." }));
+    }
+    return;
+  }
+  const account = await getCreditAccount(target.id);
+  if (action === "history") {
+    const entries = account.history.map(entry => `${entry.createdAt} | ${entry.kind} | ${money(entry.amount)} | ${money(entry.before)} → ${money(entry.after)} | Actor: ${entry.actorId}${entry.reference ? ` | Reference: ${entry.reference}` : ""}`);
+    entries.push(...account.legacyOrders.map(order => `${order.createdAt} | legacy purchase | ${money(order.amount)} | Order: ${order.id}`));
+    const files = entries.length ? [new AttachmentBuilder(Buffer.from(entries.sort().reverse().join("\n")), { name: `credit-history-${target.id}.txt` })] : [];
+    const payload = publicNotice({ title: "Credit History", body: `**User:** <@${target.id}>\n**Available Credits:** ${money(account.balance)}\n**Past Credits:** ${money(account.past)}\n${entries.length ? `${entries.length} recorded transactions. Full history attached.` : "No recorded transactions."}`, footer: "Adjustments made before history tracking was installed may not be available." });
+    if (files.length) payload.components[0].addFileComponents(new FileBuilder().setURL(`attachment://credit-history-${target.id}.txt`));
+    await interaction.editReply({ ...payload, files });
+    return;
+  }
+  const icon = emojiMention(emojis.payment);
+  await interaction.editReply(publicNotice({ body: `## ${icon ? `${icon} ` : ""}Credit Balance\nYou're now viewing the credits for **<@${target.id}>**.\n\n**Available Credits:** ${money(account.balance)}\n**Past Credits:** ${money(account.past)}` }));
+}
+
+export async function handlePrefixCommand(message: Message, emojis: EmojiMap): Promise<void> {
+  if (message.author.bot || message.guildId !== config.guildId || !message.guild || !message.channel.isSendable()) return;
+  const [command, ...args] = message.content.trim().split(/\s+/);
+  switch (command.toLowerCase()) {
+    case "-mc": {
+      const members = emojiMention(emojis.personnel) || "👥";
+      const boosters = emojiMention(emojis.booster) || "💎";
+      // Count unique people boosting, rather than the number of boost subscriptions.
+      const guild = message.guild;
+      const all = await guild.members.fetch({ time: 10000 }).catch(() => null);
+      const count = all ? number(all.filter(member => member.premiumSinceTimestamp !== null).size) : "Unavailable";
+      await message.channel.send(publicNotice({ body: `${members} **Members:** ${number(guild.memberCount)}\n${boosters} **Boosters:** ${count}` }));
+      break;
+    }
+    case "-tax": {
+      const amount = Number(args[0]);
+      if (args.length !== 1 || !/^\d+$/.test(args[0] ?? "") || !Number.isSafeInteger(amount) || amount < 1 || amount > 1000000000) {
+        await message.reply(publicNotice({ title: "Tax Calculator", body: "Usage: `-tax 100` (positive whole Robux amount)." }));
+        return;
+      }
+      await message.reply(publicNotice(taxNotice(amount)));
+      break;
+    }
+    case "-funds": {
+      if (!hasRole(message.member?.roles.cache.map(role => role.id), config.commands.fundsRole)) {
+        await message.reply(publicNotice({ title: "Group Funds", body: "You do not have permission to use this command." }));
+        return;
+      }
+      try { await message.channel.send(publicNotice(await fundsNotice())); }
+      catch (error) {
+        console.error("Funds lookup:", error);
+        await message.reply(publicNotice({ title: "Group Funds", body: "Unable to retrieve group funds. Check the Roblox account permissions and checkout configuration." }));
+      }
+      break;
+    }
+  }
+}

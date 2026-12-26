@@ -22,6 +22,7 @@ export const emojiNames = [
   "liveries",
   "graphics",
   "personnel",
+  "booster",
   "affiliate",
   "careers",
   "payment",

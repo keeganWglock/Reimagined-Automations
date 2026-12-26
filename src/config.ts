@@ -35,6 +35,14 @@ export const config = {
     affiliatesBanner: "assets/banners/RD_Affiliates.webp",
     emojis: "assets/emojis",
   },
+  commands: {
+    fundsRole: "1552418628454973600",
+    creditAddRole: "1585424977153228800",
+    creditRemoveRole: "1585424977153228800",
+    creditHistoryRole: "1585424977153228800",
+    creditViewOthersRole: "1585424977153228800",
+    creditLogChannel: "1585455619979214848",
+  },
   packages: {
     requestPanelChannel: "1585454212333047969",
     reviewChannel: "1586174686755029107",

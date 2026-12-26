@@ -81,3 +81,12 @@ export async function findSale(options: { assetId: string; robloxId: string; amo
     cursor = result.nextPageCursor;
   }
 }
+
+export async function getGroupFunds(): Promise<number> {
+  const response = await request(`https://economy.roblox.com/v1/groups/${config.packages.robloxGroupId}/currency`);
+  const data = await response.json() as { robux?: number };
+  if (typeof data.robux !== "number" || !Number.isSafeInteger(data.robux) || data.robux < 0) {
+    throw new Error("Roblox returned an invalid group balance.");
+  }
+  return data.robux;
+}
