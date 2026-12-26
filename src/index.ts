@@ -10,7 +10,7 @@ import {
 
 import "dotenv/config";
 import { refreshAffiliatesPanel } from "./affiliates.js";
-import { config, setActiveGuildId } from "./config.js";
+import { config } from "./config.js";
 import {
   dashboardIds,
   informationIndex,
@@ -93,29 +93,16 @@ async function refreshSavedPanel(
 client.once(Events.ClientReady, async (readyClient) => {
   console.log(`Logged in as ${readyClient.user.tag}`);
 
-  // Resolve the server from the configured channels, not an old saved server ID.
-  const previousGuildId = config.guildId;
-  let resolvedGuildId: string | undefined;
-  for (const channelId of [config.channels.dashboard, config.packages.requestPanelChannel]) {
-    try {
-      const channel = await fetchPanelChannel(readyClient, channelId);
-      resolvedGuildId = channel.guildId;
-      break;
-    } catch (error) {
-      console.error(`Server lookup using channel ${channelId}:`, formatError(error));
-    }
-  }
-  if (resolvedGuildId) {
-    setActiveGuildId(resolvedGuildId);
-  }
-  if (previousGuildId !== config.guildId) {
-    console.log(`Using configured panel server ${config.guildId} instead of ${previousGuildId}.`);
+  console.log(`Configured guild: ${config.guildId}`);
+  console.log(`Startup file: ${import.meta.url}`);
+  console.log(`Working directory: ${process.cwd()}`);
+  if (!readyClient.guilds.cache.has(config.guildId)) {
+    console.warn(`Configured guild ${config.guildId} is not in the bot's guild cache. Check that the bot is in this server and that DISCORD_TOKEN belongs to the correct application.`);
   }
 
   await startupTask("Server state", async () => {
     await updateState((current) => {
-      const savedGuildId = current.guildId ?? previousGuildId;
-      if (savedGuildId !== config.guildId) {
+      if (current.guildId && current.guildId !== config.guildId) {
         return { ...current, guildId: config.guildId, pendingVerifications: {} };
       }
       return { ...current, guildId: config.guildId };
