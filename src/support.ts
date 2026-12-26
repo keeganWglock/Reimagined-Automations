@@ -162,21 +162,33 @@ async function createTranscript(ticket: Ticket, botId: string, channelId: string
   if (!/^\d{17,20}$/.test(botId)) throw new Error("Invalid support transcript bot ID.");
   const endpoint = new URL("https://api.cookie-api.com/api/transcript");
   endpoint.searchParams.set("channel_id", channelId);
-  // Cookie API documents channel_id as a query parameter, not a JSON body field.
-  console.info(`RD transcript v2: POST ${endpoint.pathname}${endpoint.search} for ${ticket.id}`);
-  const response = await fetch(endpoint.href, {
-    method: "POST", headers: { Authorization: key, "Content-Type": "application/json", Accept: "application/json" },
-    body: JSON.stringify({ bot_token: `{BOT:${botId}}` }),
-    signal: AbortSignal.timeout(30000), redirect: "error",
-  });
-  const result = await response.json().catch(() => null) as { success?: boolean; url?: string; errors?: { id?: string; code?: number; message?: string }[] } | null;
+  type TranscriptResponse = { success?: boolean; url?: string; errors?: { id?: string; code?: number; message?: string }[] } | null;
+  const botToken = `{BOT:${botId}}`;
+  async function send(form = false): Promise<{ response: Response; result: TranscriptResponse }> {
+    // The documented request uses a query parameter and JSON body. Some API
+    // parsers may also accept URL-encoded fields; only try that on a missing-field error.
+    const contentType = form ? "application/x-www-form-urlencoded" : "application/json";
+    const body = form ? new URLSearchParams({ channel_id: channelId, bot_token: botToken }).toString() : JSON.stringify({ bot_token: botToken });
+    console.info(`RD transcript v3: POST ${endpoint.pathname}${endpoint.search} (${form ? "form fallback" : "JSON"}) for ${ticket.id}`);
+    const response = await fetch(endpoint.href, {
+      method: "POST", headers: { Authorization: key!, "Content-Type": contentType, Accept: "application/json" },
+      body, signal: AbortSignal.timeout(30000), redirect: "error",
+    });
+    const result = await response.json().catch(() => null) as TranscriptResponse;
+    return { response, result };
+  }
+  let { response, result } = await send();
+  if (response.status === 400 && Array.isArray(result?.errors) && result.errors.some(error => error?.code === 100301)) {
+    console.warn("RD transcript v3: Cookie API rejected required fields in the documented request; trying form encoding once.");
+    ({ response, result } = await send(true));
+  }
   if (!response.ok || !result?.success || typeof result.url !== "string" || !result.url) {
     const codes = Array.isArray(result?.errors) ? result.errors.map(error => error?.code).filter(code => Number.isSafeInteger(code)).join(", ") : "";
     // Report only allowlisted parameter names and validated correlation IDs, never secrets.
     for (const error of Array.isArray(result?.errors) ? result.errors : []) {
       const correlation = typeof error?.id === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(error.id) ? error.id : "unavailable";
       const fields = typeof error?.message === "string" ? [...new Set(error.message.match(/\b(?:channel_id|bot_token|bot_id|title|description|name_in_url|password)\b/gi) ?? [])].join(", ") : "";
-      console.warn(`RD transcript v2: API code ${Number.isSafeInteger(error?.code) ? error.code : "unknown"}; reported fields: ${fields || "none"}; request ID: ${correlation}`);
+      console.warn(`RD transcript v3: API code ${Number.isSafeInteger(error?.code) ? error.code : "unknown"}; reported fields: ${fields || "none"}; request ID: ${correlation}`);
     }
     throw new Error(`Cookie API returned HTTP ${response.status}${codes ? ` (API code ${codes})` : ""}${response.ok ? ": no successful transcript URL" : ""}.`);
   }
