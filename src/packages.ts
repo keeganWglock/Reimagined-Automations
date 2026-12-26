@@ -37,6 +37,7 @@ import {
   type User,
 } from "discord.js";
 import { config } from "./config.js";
+import { emojiMention, type AppEmoji } from "./emojis.js";
 import { chargedPrice, closeShirt, findSale, linkedRobloxId, shirtId, updateShirtPrice } from "./packageRoblox.js";
 import { projectPath } from "./state.js";
 
@@ -82,6 +83,13 @@ type PackageOrder = {
   shirtClosed?: boolean;
   closedAt?: string;
   createdAt: string;
+  saleLogPending?: boolean;
+  saleLogMessageId?: string;
+  saleLogDelivery?: string;
+  saleLogHoldPayout?: boolean;
+  packerNotice?: "pending" | "sent" | "unavailable";
+  supporterNotice?: "pending" | "sent";
+  supporterVariant?: number;
 };
 
 export type CreditEntry = {
@@ -584,10 +592,14 @@ async function verifyRobloxPayment(interaction: ButtonInteraction): Promise<void
     order.status = "paid";
     await updateStore(current => { current.orders[order.id] = order; return current; });
   }
-  const delivered = await deliverOrder(interaction.client, order);
+  const delivered = await deliverOrder(interaction.client, order, false);
   if (order.assetId) await retireShirt(order).catch(console.error);
   purchases.delete(interaction.user.id);
-  await interaction.editReply(delivered ? `Payment verified. Package and receipt delivered to <@${order.recipientId}> by DM.` : supportDeliveryMessage(order));
+  try {
+    await interaction.editReply(delivered ? `Payment verified. Package and receipt delivered to <@${order.recipientId}> by DM.` : supportDeliveryMessage(order));
+  } finally {
+    await removeSoldListing(interaction.client, order);
+  }
 }
 
 async function reviewManualPayment(interaction: ButtonInteraction, orderId: string, confirm: boolean): Promise<void> {
@@ -603,9 +615,13 @@ async function reviewManualPayment(interaction: ButtonInteraction, orderId: stri
     return;
   }
   await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
-  const delivered = await deliverOrder(interaction.client, order);
-  await interaction.message.edit({ content: `${interaction.message.content}\nConfirmed by <@${interaction.user.id}>.`, components: [] });
-  await interaction.editReply(delivered ? "Payment confirmed and package delivered." : supportDeliveryMessage(order));
+  const delivered = await deliverOrder(interaction.client, order, false);
+  try {
+    await interaction.message.edit({ content: `${interaction.message.content}\nConfirmed by <@${interaction.user.id}>.`, components: [] }).catch(console.error);
+    await interaction.editReply(delivered ? "Payment confirmed and package delivered." : supportDeliveryMessage(order));
+  } finally {
+    await removeSoldListing(interaction.client, order);
+  }
 }
 
 async function payWithCredits(interaction: ButtonInteraction, session: PurchaseSession): Promise<void> {
@@ -621,26 +637,28 @@ async function payWithCredits(interaction: ButtonInteraction, session: PurchaseS
     recipientId: session.recipientId, gift: session.kind === "gift", payment: "credits",
     status: "paid", amount: record.price, createdAt: new Date().toISOString(),
   };
-  let debit!: CreditEntry;
   await updateStore(current => {
-    debit = applyCreditChange(current, order.buyerId, order.buyerId, "purchase", record.price, order.id);
+    applyCreditChange(current, order.buyerId, order.buyerId, "purchase", record.price, order.id);
     current.orders[order.id] = order;
     return current;
   });
-  await logCredit(interaction.client, debit).catch(console.error);
+  // Purchases are logged in the package sales channel; credit usage remains in the ledger.
   try {
-    const delivered = await deliverOrder(interaction.client, order);
+    const delivered = await deliverOrder(interaction.client, order, false);
     purchases.delete(interaction.user.id);
-    await interaction.editReply(delivered ? `Credits accepted. Package and receipt sent to <@${order.recipientId}> by DM.` : supportDeliveryMessage(order));
+    try {
+      await interaction.editReply(delivered ? `Credits accepted. Package and receipt sent to <@${order.recipientId}> by DM.` : supportDeliveryMessage(order));
+    } finally {
+      await removeSoldListing(interaction.client, order);
+    }
   } catch (error) {
     if (order.status === "paid") {
-      let refund!: CreditEntry;
       await updateStore(current => {
-        refund = applyCreditChange(current, order.buyerId, order.buyerId, "refund", record.price, order.id);
+        applyCreditChange(current, order.buyerId, order.buyerId, "refund", record.price, order.id);
         current.orders[order.id] = { ...order, status: "cancelled" };
         return current;
       });
-      await logCredit(interaction.client, refund).catch(console.error);
+      // The refund remains in credit history.
     }
     throw error;
   }
@@ -650,7 +668,28 @@ function supportDeliveryMessage(order: PackageOrder): string {
   return `Payment confirmed, but automatic DM delivery could not complete. Please open a support ticket and provide order **${order.receipt ?? order.id}**. Do not pay again.`;
 }
 
-async function deliverOrder(client: Client, order: PackageOrder): Promise<boolean> {
+type PackageDeliveryTemplate = {
+  title: string;
+  body: string;
+  footer?: string;
+};
+
+export function buildPackageDeliveryPayload(record: PackageRecord, order: PackageOrder, receipt: string, template: PackageDeliveryTemplate) {
+  const container = new ContainerBuilder().clearAccentColor().addTextDisplayComponents(
+    new TextDisplayBuilder().setContent(`## ${replaceTokens(template.title, record, order, receipt)}`),
+    new TextDisplayBuilder().setContent(replaceTokens(template.body, record, order, receipt)),
+  );
+  const files = record.deliveryFiles.map(file => new AttachmentBuilder(projectPath(file.path), { name: file.name }));
+  for (const file of record.deliveryFiles) {
+    container.addFileComponents(new FileBuilder().setURL(`attachment://${file.name}`));
+  }
+  container.addTextDisplayComponents(
+    new TextDisplayBuilder().setContent(`-# ${replaceTokens(template.footer || "Order #: {order}", record, order, receipt)}`),
+  );
+  return { flags: [MessageFlags.IsComponentsV2] as const, components: [container], files, allowedMentions: { parse: [] as [] } };
+}
+
+async function deliverOrder(client: Client, order: PackageOrder, removeListing = true): Promise<boolean> {
   const record = await getPackage(order.packageId);
   if (!record || record.status !== "approved") throw new Error("Package is no longer available. Contact management for payment recovery.");
   if (["delivered", "delivery-pending", "sending"].includes(order.status)) throw new Error("Order already processed or needs management recovery.");
@@ -661,32 +700,44 @@ async function deliverOrder(client: Client, order: PackageOrder): Promise<boolea
   await updateStore(current => { current.orders[order.id] = order; return current; });
   let delivered = false;
   try {
-    const template = await readJson<{ title: string; body: string }>(projectPath("data", "packageDeliveryMessage.json"));
+    const template = await readJson<PackageDeliveryTemplate>(projectPath("data", "packageDeliveryMessage.json"));
     const recipient = await client.users.fetch(order.recipientId);
-    const dm = new ContainerBuilder().clearAccentColor().addTextDisplayComponents(
-      new TextDisplayBuilder().setContent(`## ${replaceTokens(template.title, record, order, receipt)}\n${replaceTokens(template.body, record, order, receipt)}`),
-    );
-    const deliveryFiles = record.deliveryFiles.map(file => new AttachmentBuilder(projectPath(file.path), { name: file.name }));
-    for (const file of record.deliveryFiles) dm.addFileComponents(new FileBuilder().setURL(`attachment://${file.name}`));
-    await recipient.send({ flags: [MessageFlags.IsComponentsV2], components: [dm], files: deliveryFiles, allowedMentions: { parse: [] } });
+    await recipient.send(buildPackageDeliveryPayload(record, order, receipt, template));
     delivered = true;
   } catch (error) {
     console.error(`Package delivery requires support (${receipt}):`, error);
   }
   order.status = delivered ? "delivered" : "delivery-pending";
-  await updateStore(current => ({
-    ...current,
-    orders: { ...current.orders, [order.id]: order },
-    packages: { ...current.packages, [record.id]: record.saleType === "singular" ? { ...record, status: "sold" } : record },
-  }));
-  if (record.saleType === "singular" && record.listingMessageId) {
-    const channel = await client.channels.fetch(record.listingThreadId ?? config.packages.listingChannels[record.field]).catch(() => null);
-    if (record.listingThreadId && channel?.isThread()) await channel.delete().catch(console.error);
-    else if (channel?.isTextBased() && "messages" in channel) await channel.messages.delete(record.listingMessageId).catch(console.error);
-  }
+  order.saleLogPending = true;
+  order.saleLogDelivery = delivered ? "Sent by DM" : "Pending — support ticket required";
+  order.packerNotice = "pending";
+  order.supporterNotice = "pending";
+  await updateStore(current => {
+    // Rotate announcement wording for each new sale and preserve it for retries.
+    order.supporterVariant = Object.values(current.orders).filter(item => item.supporterVariant !== undefined).length % supporterMessages.length;
+    return {
+      ...current,
+      orders: { ...current.orders, [order.id]: order },
+      packages: { ...current.packages, [record.id]: record.saleType === "singular" ? { ...record, status: "sold" } : record },
+    };
+  });
+  await logPackage(client, record, order, order.saleLogDelivery).catch(error => console.error(`Package log pending (${receipt}):`, error instanceof Error ? error.message : error));
+  await sendSaleNotifications(client, record, order);
   if (record.customizable) await createCustomizationTicket(client, record, order).catch(error => console.error("Customization ticket failed:", receipt, error));
-  await logPackage(client, `## Package Purchased\n**Package:** ${record.title}\n**Order:** ${receipt}\n**Buyer:** <@${order.buyerId}>\n**Recipient:** <@${order.recipientId}>\n**Payment:** ${order.payment} · ${order.amount} R$\n**Delivery:** ${delivered ? "Sent by DM" : "Pending — support ticket required"}`).catch(console.error);
+  if (removeListing) await removeSoldListing(client, order);
   return delivered;
+}
+
+async function removeSoldListing(client: Client, order: PackageOrder): Promise<void> {
+  const record = await getPackage(order.packageId);
+  if (!record || record.status !== "sold" || record.saleType !== "singular" || !record.listingMessageId) return;
+  try {
+    const channel = await client.channels.fetch(record.listingThreadId ?? config.packages.listingChannels[record.field]);
+    if (record.listingThreadId && channel?.isThread()) await channel.delete();
+    else if (channel?.isTextBased() && "messages" in channel) await channel.messages.delete(record.listingMessageId);
+  } catch (error) {
+    if (![10003, 10008].includes(Number((error as { code?: number | string })?.code))) console.error(`Unable to remove sold listing ${record.id}:`, error instanceof Error ? error.message : error);
+  }
 }
 
 async function createCustomizationTicket(client: Client, record: PackageRecord, order: PackageOrder): Promise<void> {
@@ -934,11 +985,143 @@ async function writeJson(filePath: string, value: unknown): Promise<void> {
   await rename(temporary, filePath);
 }
 
-async function logPackage(client: Client, text: string): Promise<void> {
-  if (!validSnowflake(config.packages.logChannel)) return;
-  const channel = await client.channels.fetch(config.packages.logChannel);
-  if (channel?.type !== ChannelType.GuildText || channel.guildId !== config.guildId || channel.permissionsFor(channel.guild.roles.everyone)?.has(PermissionFlagsBits.ViewChannel)) return;
-  await channel.send({ flags: [MessageFlags.IsComponentsV2], components: [new ContainerBuilder().clearAccentColor().addTextDisplayComponents(new TextDisplayBuilder().setContent(text))], allowedMentions: { parse: [] } });
+export function buildPackageLogPayload(record: PackageRecord | undefined, order: PackageOrder, delivery: string, loggedAt = Date.now(), holdPayout = false, usernames: Record<string, string> = {}) {
+  const credits = order.payment === "credits";
+  const net = credits ? order.amount : Math.floor(order.amount * 70 / 100);
+  const payout = Math.round(net * 85 / 100);
+  const money = (amount: number) => `${amount.toLocaleString("en-US")} R$`;
+  const member = (id: string) => {
+    const name = usernames[id]?.replace(/([\\*_~`|<>])/g, "\\$1");
+    return `${name || `<@${id}>`} (\`${id}\`)`;
+  };
+  const body = [
+    `**Packer:** ${record ? member(record.requestedBy) : "Unknown"}`,
+    `**Buyer:** ${member(order.buyerId)}`,
+    `**Gift:** ${order.gift ? `Yes — ${member(order.recipientId)}` : "No"}`,
+    `**Package:** ${record?.title ?? order.packageId}`,
+    `**Field:** ${record?.field ?? "Unknown"}`,
+    `**Type:** ${record ? (record.saleType === "multiple" ? "Multiple Sales" : "Singular Sale") : "Unknown"}`,
+    `**Package Price:** ${record ? money(record.price) : "Unknown"}`,
+    `**Payment Method:** ${credits ? "Credits" : "T-Shirt"}`,
+    `**Charged:** ${money(order.amount)}${credits ? " (credits)" : ""}`,
+    `**Net Received:** ${money(net)}${credits ? " (credit value)" : ""}`,
+    `**Packer Payout (85%):** ${holdPayout ? "On hold — staff reconciliation required" : money(payout)}`,
+  ].join("\n");
+  const container = new ContainerBuilder().clearAccentColor()
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent("## Package Log"))
+    .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small))
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(body))
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(`-# Logged at <t:${Math.floor(loggedAt / 1000)}:F>`));
+  if (delivery !== "Sent by DM") {
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(`-# Order #${order.receipt ?? order.id} • ${delivery}`));
+  }
+  return { flags: [MessageFlags.IsComponentsV2] as const, components: [container], allowedMentions: { parse: [] as [] } };
+}
+
+async function fetchPackageLogChannel(client: Client) {
+  const id = config.packages.logChannel;
+  if (!validSnowflake(id)) throw new Error("Package log channel is not configured in src/config.ts.");
+  const channel = await client.channels.fetch(id, { force: true });
+  if (!channel || channel.type !== ChannelType.GuildText || channel.guildId !== config.guildId) throw new Error(`Package log channel ${id} must be a text channel in the configured server.`);
+  const everyone = channel.permissionsFor(channel.guild.roles.everyone);
+  if (!everyone || everyone.has(PermissionFlagsBits.ViewChannel)) console.warn(`Package log channel ${id} may be public. Restrict View Channel to staff to keep payout records private.`);
+  const bot = channel.guild.members.me ?? await channel.guild.members.fetchMe();
+  if (!channel.permissionsFor(bot)?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages])) console.warn(`Package log channel ${id}: cached permissions indicate missing View Channel or Send Messages. Discord will authorize the send.`);
+  return channel;
+}
+
+export async function checkPackageLogChannel(client: Client): Promise<void> {
+  const channel = await fetchPackageLogChannel(client);
+  console.log(`Package log channel ready: #${channel.name} (${channel.id})`);
+}
+
+async function logPackage(client: Client, record: PackageRecord | undefined, order: PackageOrder, delivery: string, holdPayout = false): Promise<void> {
+  if (order.saleLogMessageId) return;
+  const channel = await fetchPackageLogChannel(client);
+  const usernames: Record<string, string> = {};
+  for (const id of new Set([record?.requestedBy, order.buyerId, order.gift ? order.recipientId : undefined])) {
+    if (!id) continue;
+    const user = await client.users.fetch(id).catch(() => undefined);
+    if (user?.username) usernames[id] = user.username;
+  }
+  const message = await channel.send({ ...buildPackageLogPayload(record, order, delivery, Date.now(), holdPayout, usernames), nonce: order.id.slice(0, 25), enforceNonce: true });
+  order.saleLogMessageId = message.id;
+  order.saleLogPending = false;
+  await updateStore(current => {
+    const saved = current.orders[order.id];
+    if (saved) current.orders[order.id] = { ...saved, saleLogMessageId: message.id, saleLogPending: false };
+    return current;
+  });
+  console.log(`Package log sent: ${order.receipt ?? order.id} -> ${channel.id}/${message.id}`);
+}
+
+const supporterMessages = [
+  (buyer: string, title: string) => `A big thank you to ${buyer} for purchasing **${title}**! Your support helps us keep Reimagined Designs growing. We hope you enjoy your package!`,
+  (buyer: string, title: string) => `Thank you to ${buyer} for picking up **${title}**! We appreciate your support for our designers and the community. Enjoy your purchase!`,
+  (buyer: string, title: string) => `Shoutout to ${buyer} for purchasing **${title}**! Every purchase helps support the work our team puts into Reimagined Designs.`,
+  (buyer: string, title: string) => `${buyer} just purchased **${title}**! Thanks for supporting our team and choosing Reimagined Designs. We hope you enjoy it!`,
+  (buyer: string, title: string) => `We appreciate ${buyer} for purchasing **${title}**! Thank you for supporting our designers and helping us bring more designs to the community.`,
+];
+
+function notificationTitle(title: string): string {
+  return title.replace(/\s+/g, " ").trim().replace(/([\\*_~`|<>])/g, "\\$1");
+}
+
+export function buildPackerSoldPayload(record: PackageRecord) {
+  const container = new ContainerBuilder().clearAccentColor().addTextDisplayComponents(
+    new TextDisplayBuilder().setContent("## Your package has been sold!"),
+    new TextDisplayBuilder().setContent(`Your package **${notificationTitle(record.title)}** has been sold! Congratulations on your sale, and thank you for your contributions to ${config.brand.name}.`),
+  );
+  return { flags: [MessageFlags.IsComponentsV2] as const, components: [container], allowedMentions: { parse: [] as [] } };
+}
+
+export function buildSupporterPayload(record: PackageRecord, order: PackageOrder, celebration?: AppEmoji) {
+  const variant = supporterMessages[order.supporterVariant ?? 0] ?? supporterMessages[0];
+  const container = new ContainerBuilder().clearAccentColor().addTextDisplayComponents(
+    new TextDisplayBuilder().setContent(`## ${emojiMention(celebration) || "🎉"} Thank you for your purchase!`),
+    new TextDisplayBuilder().setContent(variant(`<@${order.buyerId}>`, notificationTitle(record.title))),
+  );
+  return { flags: [MessageFlags.IsComponentsV2] as const, components: [container], allowedMentions: { parse: [] as [] } };
+}
+
+async function saveSaleNotification(order: PackageOrder, change: Pick<PackageOrder, "packerNotice" | "supporterNotice">): Promise<void> {
+  await updateStore(current => {
+    const saved = current.orders[order.id];
+    if (saved) current.orders[order.id] = { ...saved, ...change };
+    return current;
+  });
+  Object.assign(order, change);
+}
+
+async function sendSaleNotifications(client: Client, record: PackageRecord, order: PackageOrder): Promise<void> {
+  if (order.saleLogHoldPayout || !["delivered", "delivery-pending"].includes(order.status)) return;
+  if (order.packerNotice === "pending") {
+    try {
+      const packer = await client.users.fetch(record.requestedBy);
+      await packer.send({ ...buildPackerSoldPayload(record), nonce: `packer-${order.id}`.slice(0, 25), enforceNonce: true });
+      await saveSaleNotification(order, { packerNotice: "sent" });
+      console.log(`Package sold DM sent: ${order.receipt ?? order.id} -> ${record.requestedBy}`);
+    } catch (error) {
+      if (Number((error as { code?: number | string })?.code) === 50007) {
+        await saveSaleNotification(order, { packerNotice: "unavailable" }).catch(console.error);
+      }
+      console.error(`Package sold DM failed (${order.receipt ?? order.id}):`, error instanceof Error ? error.message : error);
+    }
+  }
+  if (order.supporterNotice === "pending") {
+    try {
+      const channel = await client.channels.fetch(config.channels.supporters, { force: true });
+      if (!channel || (channel.type !== ChannelType.GuildText && channel.type !== ChannelType.GuildAnnouncement) || channel.guildId !== config.guildId) {
+        throw new Error(`Supporters channel ${config.channels.supporters} is unavailable.`);
+      }
+      const celebration = channel.guild.emojis.cache.find(emoji => emoji.name === "celebration" && emoji.available !== false);
+      await channel.send({ ...buildSupporterPayload(record, order, celebration ? { id: celebration.id, name: "celebration" } : undefined), nonce: `supporter-${order.id}`.slice(0, 25), enforceNonce: true });
+      await saveSaleNotification(order, { supporterNotice: "sent" });
+      console.log(`Supporter message sent: ${order.receipt ?? order.id} -> ${channel.id}`);
+    } catch (error) {
+      console.error(`Supporter message pending (${order.receipt ?? order.id}):`, error instanceof Error ? error.message : error);
+    }
+  }
 }
 
 async function checkOrderSale(order: PackageOrder, store: PackageStore): Promise<string | undefined> {
@@ -964,6 +1147,14 @@ export function startPackageMaintenance(client: Client): void {
     try {
       const store = await loadStore();
       for (const order of Object.values(store.orders)) {
+        if (order.saleLogPending && !order.saleLogMessageId && ["delivered", "delivery-pending"].includes(order.status)) {
+          const record = await getPackage(order.packageId);
+          await logPackage(client, record, order, order.saleLogDelivery ?? (order.status === "delivered" ? "Sent by DM" : "Pending — support ticket required"), order.saleLogHoldPayout).catch(error => console.error(`Package log pending (${order.receipt ?? order.id}):`, error instanceof Error ? error.message : error));
+        }
+        if ((order.packerNotice === "pending" || order.supporterNotice === "pending") && ["delivered", "delivery-pending"].includes(order.status)) {
+          const record = await getPackage(order.packageId);
+          if (record) await sendSaleNotifications(client, record, order);
+        }
         if (!order.assetId || order.payment !== "roblox") continue;
         const unpaid = ["preparing", "awaiting-payment", "retired"].includes(order.status);
         if (unpaid && order.status !== "retired" && Date.parse(order.expiresAt ?? "") > Date.now()) continue;
@@ -983,8 +1174,11 @@ export function startPackageMaintenance(client: Client): void {
               // A late payment on an already-sold listing must be resolved by staff, not delivered twice.
               order.receipt ??= createReceipt(await loadStore());
               order.status = "delivery-pending";
+              order.saleLogPending = true;
+              order.saleLogDelivery = "Late payment — staff reconciliation required";
+              order.saleLogHoldPayout = true;
               await updateStore(current => { current.orders[order.id] = order; return current; });
-              await logPackage(client, `## Package Purchased\n**Package:** ${record?.title ?? order.packageId}\n**Order:** ${order.receipt}\n**Buyer:** <@${order.buyerId}>\n**Recipient:** <@${order.recipientId}>\n**Payment:** ${order.amount} R$\n**Delivery:** Late payment — staff reconciliation required`).catch(console.error);
+              await logPackage(client, record, order, "Late payment — staff reconciliation required", true).catch(console.error);
             }
           } else {
             order.status = "cancelled";

@@ -25,6 +25,7 @@ import { policyDocuments } from "./policies.js";
 import { emojiMention, syncGuildEmojis, type EmojiMap } from "./emojis.js";
 import { loadState, updateState } from "./state.js";
 import { ephemeralContainerEdit, ephemeralContainerReply } from "./ui.js";
+import { checkWelcomeChannel, handleMemberJoin } from "./welcome.js";
 import {
   handleVerificationButton,
   refreshVerificationPanel,
@@ -36,7 +37,7 @@ import {
   isEmbedInteraction,
   registerEmbedCommands,
 } from "./embeds/builder.js";
-import { handlePackageInteraction, isPackageInteraction, publishPackageRequestPanel, startPackageMaintenance } from "./packages.js";
+import { checkPackageLogChannel, handlePackageInteraction, isPackageInteraction, publishPackageRequestPanel, startPackageMaintenance } from "./packages.js";
 
 const token = process.env.DISCORD_TOKEN?.trim() || process.env.BOT_TOKEN?.trim();
 
@@ -91,7 +92,7 @@ async function refreshSavedPanel(
 
 client.once(Events.ClientReady, async (readyClient) => {
   readyClient.user.setPresence({ status: "online", activities: [{ type: ActivityType.Custom, name: "Reimaging your server.", state: "Reimaging your server." }] });
-  console.log(`Logged in as ${readyClient.user.tag} (${readyClient.user.id}) | RD command repair v2 | PID ${process.pid}`);
+  console.log(`Logged in as ${readyClient.user.tag} (${readyClient.user.id}) | RD welcome, affiliates and package log v6 | PID ${process.pid}`);
 
   console.log(`Configured guild: ${config.guildId}`);
   console.log(`Startup file: ${import.meta.url}`);
@@ -119,6 +120,12 @@ client.once(Events.ClientReady, async (readyClient) => {
     await updateState((current) => ({ ...current, emojis }));
   });
 
+  await startupTask("Welcome channel", async () => {
+    const guild = await readyClient.guilds.fetch(config.guildId);
+    await checkWelcomeChannel(guild);
+  });
+  console.log(`Server Members Intent requested: ${client.options.intents.has(GatewayIntentBits.GuildMembers)}`);
+
   await startupTask("Dashboard panel", async () => {
     await refreshSavedPanel(readyClient, config.channels.dashboard, "dashboardMessageId", refreshDashboard);
   });
@@ -139,9 +146,10 @@ client.once(Events.ClientReady, async (readyClient) => {
 
   await startupTask("Command registration", async () => {
     await registerEmbedCommands(token, readyClient.application.id, utilityCommands);
-    console.log("Registered /embed, /tax, /funds, /credit and /credits");
+    console.log("Registered /embed, /tax, /funds and /credit");
   });
 
+  await startupTask("Package log channel", () => checkPackageLogChannel(readyClient));
   startPackageMaintenance(readyClient);
 
   if (process.env.DOCK_API_KEY && process.env.DOCK_PID) {
@@ -159,14 +167,7 @@ client.once(Events.ClientReady, async (readyClient) => {
 });
 
 client.on(Events.GuildMemberAdd, async (member) => {
-  if (member.guild.id !== config.guildId || member.user.bot) return;
-  try {
-    if (!member.roles.cache.has(config.roles.unverified)) {
-      await member.roles.add(config.roles.unverified, "Assign Unverified on join");
-    }
-  } catch (error) {
-    console.error("Failed to assign Unverified on join:", formatError(error));
-  }
+  await handleMemberJoin(member, emojis);
 });
 
 client.on(Events.MessageCreate, message => {
@@ -221,6 +222,10 @@ client.on(Events.InteractionCreate, async (interaction) => {
       return;
     }
     if (!interaction.isRepliable()) return;
+    if (code === 10008) {
+      console.warn(`Interaction message no longer exists: ${route}. No second reply attempted.`);
+      return;
+    }
     try {
       if (interaction.deferred || interaction.replied) {
         await interaction.editReply(ephemeralContainerEdit({ title: "Something went wrong", body: "Please try again." }));
@@ -228,7 +233,11 @@ client.on(Events.InteractionCreate, async (interaction) => {
         await interaction.reply(ephemeralContainerReply({ title: "Something went wrong", body: "Please try again." }));
       }
     } catch (replyError) {
-      console.error("Unable to send interaction error response:", formatError(replyError));
+      if (Number((replyError as { code?: number | string })?.code) === 10008) {
+        console.warn(`Cannot edit a removed interaction message: ${route}. Original error: ${formatError(error)}`);
+      } else {
+        console.error("Unable to send interaction error response:", formatError(replyError));
+      }
     }
   }
 });

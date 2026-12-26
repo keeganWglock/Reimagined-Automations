@@ -51,7 +51,9 @@ export function buildAffiliatesPayload(emojis: EmojiMap) {
       ),
     );
 
-  if (affiliateListings.length === 0) {
+  // Arizona is no longer an active affiliate. Keep the main panel and any other listings.
+  const activeListings = affiliateListings.filter(listing => listing.name.trim().toLowerCase() !== "arizona state roleplay");
+  if (activeListings.length === 0) {
     container
       .addSeparatorComponents(
         new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small),
@@ -62,7 +64,7 @@ export function buildAffiliatesPayload(emojis: EmojiMap) {
         ),
       );
   } else {
-    for (const listing of affiliateListings) {
+    for (const listing of activeListings) {
       container.addSeparatorComponents(
         new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small),
       );
@@ -139,7 +141,7 @@ export async function refreshAffiliatesPanel(
   if (messageId) {
     try {
       const existing = await channel.messages.fetch(messageId);
-      return existing.edit(buildAffiliatesPayload(emojis));
+      return await existing.edit({ ...buildAffiliatesPayload(emojis), attachments: [] });
     } catch {
       // The saved message is gone, so post a replacement.
     }

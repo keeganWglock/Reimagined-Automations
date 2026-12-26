@@ -38,7 +38,6 @@ export const utilityCommands = [
   new SlashCommandBuilder().setName("tax").setDescription("Calculate Roblox tax.")
     .addIntegerOption(option => option.setName("input").setDescription("Robux amount before tax.").setRequired(true).setMinValue(1).setMaxValue(1000000000)).toJSON(),
   creditCommand("credit"),
-  creditCommand("credits"),
 ];
 
 export function isUtilityCommand(interaction: ChatInputCommandInteraction): boolean {
@@ -104,7 +103,8 @@ export async function handleUtilityCommand(interaction: ChatInputCommandInteract
     await interaction.reply(ephemeralContainerReply({ title: "Credits", body: "You do not have permission to use this command." }));
     return;
   }
-  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  if (action === "view") await interaction.deferReply();
+  else await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   if (action === "add" || action === "remove") {
     const amount = interaction.options.getInteger("amount", true);
     try {
