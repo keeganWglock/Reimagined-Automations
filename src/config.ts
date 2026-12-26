@@ -1,5 +1,13 @@
+let activeGuildId = "1552418272664748052";
+
+export function setActiveGuildId(guildId: string): void {
+  activeGuildId = guildId;
+}
+
 export const config = {
-  guildId: "1552418272664748052",
+  get guildId() {
+    return activeGuildId;
+  },
   brand: {
     name: "Reimagined Designs",
     tagline: "Bringing your imagination to life",

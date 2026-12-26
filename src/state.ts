@@ -12,6 +12,7 @@ export type PendingVerification = {
 };
 
 export type BotState = {
+  guildId?: string;
   dashboardMessageId?: string;
   verificationMessageId?: string;
   affiliatesMessageId?: string;

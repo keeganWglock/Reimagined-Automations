@@ -4,12 +4,13 @@ import {
   Events,
   GatewayIntentBits,
   type ButtonInteraction,
+  type GuildTextBasedChannel,
   type StringSelectMenuInteraction,
 } from "discord.js";
 
 import "dotenv/config";
 import { refreshAffiliatesPanel } from "./affiliates.js";
-import { config } from "./config.js";
+import { config, setActiveGuildId } from "./config.js";
 import {
   dashboardIds,
   informationIndex,
@@ -19,7 +20,7 @@ import {
 import { DockApiError, getDockKeyInfo } from "./dock.js";
 import { policyDocuments } from "./policies.js";
 import { emojiMention, syncGuildEmojis, type EmojiMap } from "./emojis.js";
-import { updateState } from "./state.js";
+import { loadState, updateState } from "./state.js";
 import { ephemeralContainerEdit, ephemeralContainerReply } from "./ui.js";
 import {
   handleVerificationButton,
@@ -48,8 +49,7 @@ if (!clientId) {
 }
 
 if (!process.env.DOCK_API_KEY || !process.env.DOCK_PID) {
-  console.error("Missing DOCK_API_KEY or DOCK_PID. Add them to a .env file in the project root.");
-  process.exit(1);
+  console.warn("Missing DOCK_API_KEY or DOCK_PID. Panels can post, but Dock verification requires these settings.");
 }
 
 const client = new Client({
@@ -58,60 +58,114 @@ const client = new Client({
 
 let emojis: EmojiMap = {};
 
+async function startupTask(name: string, task: () => Promise<void>): Promise<void> {
+  try {
+    await task();
+  } catch (error) {
+    console.error(`${name}:`, formatError(error));
+  }
+}
+
+async function fetchPanelChannel(readyClient: Client, channelId: string) {
+  const channel = await readyClient.channels.fetch(channelId);
+  if (!channel || channel.type !== ChannelType.GuildText) {
+    throw new Error(`Channel ${channelId} is missing or is not a text channel.`);
+  }
+  return channel;
+}
+
+async function refreshSavedPanel(
+  readyClient: Client,
+  channelId: string,
+  stateKey: "dashboardMessageId" | "verificationMessageId" | "affiliatesMessageId",
+  refresh: (channel: GuildTextBasedChannel, emojis: EmojiMap, messageId?: string) => Promise<{ id: string }>,
+): Promise<void> {
+  const channel = await fetchPanelChannel(readyClient, channelId);
+  if (channel.guildId !== config.guildId) {
+    throw new Error(`Channel ${channelId} belongs to server ${channel.guildId}, not ${config.guildId}.`);
+  }
+  const state = await loadState();
+  const message = await refresh(channel, emojis, state[stateKey]);
+  await updateState((current) => ({ ...current, [stateKey]: message.id }));
+  console.log(`Panel ready in #${channel.name} (${channel.id}), message ${message.id}`);
+}
+
 client.once(Events.ClientReady, async (readyClient) => {
   console.log(`Logged in as ${readyClient.user.tag}`);
 
-  const keyInfo = await getDockKeyInfo();
-  console.log(
-    `Dock key ready: tier=${keyInfo.tier} remaining=${keyInfo.quota.requestsRemaining ?? "unknown"}/${keyInfo.quota.requestsLimit ?? "unknown"}`,
-  );
-
-  const guild = await readyClient.guilds.fetch(config.guildId);
-  emojis = await syncGuildEmojis(guild);
-  console.log(`Synced ${Object.keys(emojis).length} custom emojis`);
-
-  await registerEmbedCommands(token, clientId, packageCommands);
-  console.log("Registered /embed commands");
-
-  await publishPackageRequestPanel(readyClient).catch(error => console.error("Package panel:", error));
-
-  const state = await updateState((current) => current);
-
-  const dashboardChannel = await readyClient.channels.fetch(config.channels.dashboard);
-  if (!dashboardChannel || dashboardChannel.type !== ChannelType.GuildText) {
-    console.error("Dashboard channel is missing or is not a text channel.");
-  } else {
-    const dashboardMessage = await refreshDashboard(dashboardChannel, emojis, state.dashboardMessageId);
-    await updateState((current) => ({ ...current, dashboardMessageId: dashboardMessage.id }));
-    console.log(`Dashboard ready in #${dashboardChannel.name}`);
+  // Resolve the server from the configured channels, not an old saved server ID.
+  const previousGuildId = config.guildId;
+  let resolvedGuildId: string | undefined;
+  for (const channelId of [config.channels.dashboard, config.packages.requestPanelChannel]) {
+    try {
+      const channel = await fetchPanelChannel(readyClient, channelId);
+      resolvedGuildId = channel.guildId;
+      break;
+    } catch (error) {
+      console.error(`Server lookup using channel ${channelId}:`, formatError(error));
+    }
+  }
+  if (resolvedGuildId) {
+    setActiveGuildId(resolvedGuildId);
+  }
+  if (previousGuildId !== config.guildId) {
+    console.log(`Using configured panel server ${config.guildId} instead of ${previousGuildId}.`);
   }
 
-  const verificationChannel = await readyClient.channels.fetch(config.channels.verification);
-  if (!verificationChannel || verificationChannel.type !== ChannelType.GuildText) {
-    console.error("Verification channel is missing or is not a text channel.");
-  } else {
-    const verificationMessage = await refreshVerificationPanel(
-      verificationChannel,
-      emojis,
-      state.verificationMessageId,
-    );
-    await updateState((current) => ({ ...current, verificationMessageId: verificationMessage.id }));
-    console.log(`Verification ready in #${verificationChannel.name}`);
-  }
+  await startupTask("Server state", async () => {
+    await updateState((current) => {
+      const savedGuildId = current.guildId ?? previousGuildId;
+      if (savedGuildId !== config.guildId) {
+        return { ...current, guildId: config.guildId, pendingVerifications: {} };
+      }
+      return { ...current, guildId: config.guildId };
+    });
+  });
 
-  const affiliatesChannel = await readyClient.channels.fetch(config.channels.affiliates);
-  if (!affiliatesChannel || affiliatesChannel.type !== ChannelType.GuildText) {
-    console.error("Affiliates channel is missing or is not a text channel.");
-  } else {
-    const affiliatesMessage = await refreshAffiliatesPanel(affiliatesChannel, emojis, state.affiliatesMessageId);
-    await updateState((current) => ({ ...current, affiliatesMessageId: affiliatesMessage.id }));
-    console.log(`Affiliations ready in #${affiliatesChannel.name}`);
-  }
+  await startupTask("Custom emoji sync", async () => {
+    const guild = await readyClient.guilds.fetch(config.guildId);
+    emojis = await syncGuildEmojis(guild);
+    console.log(`Synced ${Object.keys(emojis).length} custom emojis`);
+    await updateState((current) => ({ ...current, emojis }));
+  });
 
-  await updateState((current) => ({ ...current, emojis }));
-  await resumePendingVerifications(readyClient);
+  await startupTask("Dashboard panel", async () => {
+    await refreshSavedPanel(readyClient, config.channels.dashboard, "dashboardMessageId", refreshDashboard);
+  });
+  await startupTask("Verification panel", async () => {
+    await refreshSavedPanel(readyClient, config.channels.verification, "verificationMessageId", refreshVerificationPanel);
+  });
+  await startupTask("Package request panel", async () => {
+    const channel = await fetchPanelChannel(readyClient, config.packages.requestPanelChannel);
+    if (channel.guildId !== config.guildId) {
+      throw new Error(`Channel ${channel.id} belongs to server ${channel.guildId}, not ${config.guildId}.`);
+    }
+    await publishPackageRequestPanel(readyClient);
+    console.log(`Package request panel ready in #${channel.name} (${channel.id})`);
+  });
+  await startupTask("Affiliates panel", async () => {
+    await refreshSavedPanel(readyClient, config.channels.affiliates, "affiliatesMessageId", refreshAffiliatesPanel);
+  });
+
+  await startupTask("Command registration", async () => {
+    await registerEmbedCommands(token, clientId, packageCommands);
+    console.log("Registered /embed and package commands");
+  });
 
   startPackageMaintenance(readyClient);
+
+  if (process.env.DOCK_API_KEY && process.env.DOCK_PID) {
+    await startupTask("Dock key check", async () => {
+      const keyInfo = await getDockKeyInfo();
+      console.log(
+        `Dock key ready: tier=${keyInfo.tier} remaining=${keyInfo.quota.requestsRemaining ?? "unknown"}/${keyInfo.quota.requestsLimit ?? "unknown"}`,
+      );
+      const state = await loadState();
+      if (state.guildId === config.guildId) {
+        await resumePendingVerifications(readyClient);
+      }
+    });
+  }
 });
 
 client.on(Events.GuildMemberAdd, async (member) => {
