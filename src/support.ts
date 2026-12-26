@@ -155,17 +155,25 @@ async function checkTranscriptLimit(channel: TextChannel): Promise<void> {
     throw new Error("Cookie API supports at most 500 messages. Export the complete conversation manually before closing.");
   }
 }
-async function createTranscript(ticket: Ticket, botId: string): Promise<string> {
+async function createTranscript(ticket: Ticket, botId: string, channelId: string): Promise<string> {
   const key = process.env.COOKIE_API_KEY?.trim();
   if (!key) throw new Error("COOKIE_API_KEY is not configured; the ticket has not been deleted.");
-  const response = await fetch(`https://api.cookie-api.com/api/transcript?channel_id=${ticket.channelId}`, {
-    method: "POST", headers: { Authorization: key, "Content-Type": "application/json" },
-    body: JSON.stringify({ bot_id: botId, title: ticket.id, description: "Reimagined Designs Support" }),
+  if (!/^\d{17,20}$/.test(channelId) || ticket.channelId !== channelId) throw new Error("Invalid support transcript channel ID.");
+  if (!/^\d{17,20}$/.test(botId)) throw new Error("Invalid support transcript bot ID.");
+  const endpoint = new URL("https://api.cookie-api.com/api/transcript");
+  endpoint.searchParams.set("channel_id", channelId);
+  // Keep snowflakes as strings. Include the channel in the body as well for API compatibility.
+  const response = await fetch(endpoint.href, {
+    method: "POST", headers: { Authorization: key, "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify({ channel_id: channelId, bot_token: `{BOT:${botId}}`, title: ticket.id, description: "Reimagined Designs Support", name_in_url: false }),
     signal: AbortSignal.timeout(30000), redirect: "error",
   });
-  if (!response.ok) throw new Error(`Cookie API returned HTTP ${response.status}.`);
-  const result = await response.json() as { success?: boolean; url?: string };
-  if (!result.success || !result.url) throw new Error("Cookie API did not return a transcript URL.");
+  const result = await response.json().catch(() => null) as { success?: boolean; url?: string; errors?: { code?: number; message?: string }[] } | null;
+  if (!response.ok || !result?.success || typeof result.url !== "string" || !result.url) {
+    const codes = Array.isArray(result?.errors) ? result.errors.map(error => error?.code).filter(code => Number.isSafeInteger(code)).join(", ") : "";
+    // Only log numeric API error codes, never credentials or raw request/response data.
+    throw new Error(`Cookie API returned HTTP ${response.status}${codes ? ` (API code ${codes})` : ""}${response.ok ? ": no successful transcript URL" : ""}.`);
+  }
   const url = new URL(result.url);
   if (url.protocol !== "https:" || !["www.cookie-api.com", "cookie-api.com"].includes(url.hostname) || !url.pathname.startsWith("/transcripts/")) throw new Error("Cookie API returned an unexpected transcript URL.");
   return url.href;
@@ -256,7 +264,8 @@ export async function handleSupportInteraction(interaction: ButtonInteraction | 
         ticket.closer = interaction.user.id; ticket.reason = interaction.isModalSubmit() ? interaction.fields.getTextInputValue("reason").trim() : "Confirmed resolved by ticket opener";
         ticket.closedAt = Date.now(); await save(tickets);
         await checkTranscriptLimit(channel);
-        ticket.transcript = await createTranscript(ticket, interaction.client.user.id); await save(tickets);
+        ticket.transcript = await createTranscript(ticket, interaction.client.user.id, channel.id); await save(tickets);
+        console.info(`Support transcript created for ${ticket.id}.`);
       }
       if (!ticket.logSent) { await log.send(closedPayload(ticket, true)); ticket.logSent = true; await save(tickets); }
       if (!ticket.dmSent && !ticket.dmFailed) {
@@ -271,7 +280,7 @@ export async function handleSupportInteraction(interaction: ButtonInteraction | 
       const detail = error instanceof Error ? error.message : "Unknown error";
       // No secrets or request payloads are logged.
       console.error(`Support close ${ticket.id}: ${detail}`);
-      await interaction.editReply("Unable to finish closing this ticket. It has been retained. " + (detail.startsWith("Cookie API supports") ? detail : "Please check Cookie API and log permissions, then retry Close.")).catch(() => undefined);
+      await interaction.editReply("Unable to finish closing this ticket. It has been retained. " + (detail.startsWith("Cookie API supports") || detail.startsWith("Cookie API returned HTTP") ? `${detail} Please check Cookie API and retry Close.` : "Please check Cookie API and log permissions, then retry Close.")).catch(() => undefined);
     }
   });
 }
