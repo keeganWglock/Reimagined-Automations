@@ -1,3 +1,10 @@
+/**
+ * Purpose: Converts saved embed data to Discord messages and parses colors/emojis.
+ * Edit: Edit output layout and parsing here; keep types.ts in sync.
+ * Stability: Medium: malformed components can block publishing.
+ * Data: No persistent data; receives saved embed records.
+ * Debug: Check component limits, URLs, and emoji resolution after a render error.
+ */
 import {
   ActionRowBuilder,
   ButtonBuilder,
@@ -20,6 +27,7 @@ const buttonStyles = {
   link: ButtonStyle.Link,
 } as const;
 
+/** Convert stored embed fields to a Discord EmbedBuilder. */
 export function buildEmbed(body: EmbedBody): EmbedBuilder | undefined {
   const embed = new EmbedBuilder();
   let used = false;
@@ -75,7 +83,10 @@ export function buildEmbed(body: EmbedBody): EmbedBuilder | undefined {
   return used ? embed : undefined;
 }
 
-export function buildPublishedPayload(record: SavedEmbed): MessageCreateOptions & MessageEditOptions {
+/** Build the message payload for a saved embed and its optional components. */
+export function buildPublishedPayload(
+  record: SavedEmbed,
+): MessageCreateOptions & MessageEditOptions {
   const embed = buildEmbed(record.embed);
   const rows: ActionRowBuilder<MessageActionRowComponentBuilder>[] = [];
 
@@ -84,7 +95,9 @@ export function buildPublishedPayload(record: SavedEmbed): MessageCreateOptions 
     rows.push(
       new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
         slice.map((button) => {
-          const builder = new ButtonBuilder().setLabel(button.label).setStyle(buttonStyles[button.style]);
+          const builder = new ButtonBuilder()
+            .setLabel(button.label)
+            .setStyle(buttonStyles[button.style]);
           if (button.emoji) {
             builder.setEmoji(toComponentEmoji(button.emoji));
           }
@@ -127,6 +140,7 @@ export function buildPublishedPayload(record: SavedEmbed): MessageCreateOptions 
   };
 }
 
+/** Validate and parse a six-digit hex color; blank input means no color. */
 export function parseColor(input: string): number | undefined {
   const value = input.trim().replace(/^#/, "");
   if (!value) {
@@ -138,14 +152,19 @@ export function parseColor(input: string): number | undefined {
   return Number.parseInt(value, 16);
 }
 
-export function parseStoredEmoji(raw: string | undefined, guild: Guild | null): StoredEmoji | undefined {
+/** Accept custom emoji markup, a guild emoji name, or a Unicode emoji. */
+export function parseStoredEmoji(
+  raw: string | undefined,
+  guild: Guild | null,
+): StoredEmoji | undefined {
   const value = raw?.trim();
   if (!value) {
     return undefined;
   }
 
-  const custom = value.match(/^<(a)?:([a-zA-Z0-9_]+):(\d+)>$/);
-  if (custom) {
+  // An explicit Discord custom-emoji mention already contains its name and ID.
+  const custom = /^<(a?):(\w+):(\d+)>$/.exec(value);
+  if (custom?.[2] && custom[3]) {
     return {
       animated: Boolean(custom[1]),
       name: custom[2],
@@ -153,7 +172,9 @@ export function parseStoredEmoji(raw: string | undefined, guild: Guild | null): 
     };
   }
 
-  const named = value.match(/^:([a-zA-Z0-9_]+):$/)?.[1] ?? (/^[a-zA-Z0-9_]+$/.test(value) ? value : undefined);
+  // A :name: or bare name must resolve to an emoji in this guild.
+  const wrappedName = /^:(\w+):$/.exec(value)?.[1];
+  const named = wrappedName ?? (/^\w+$/.test(value) ? value : undefined);
   if (named && guild) {
     const found = guild.emojis.cache.find((emoji) => emoji.name === named);
     if (found?.name) {
@@ -165,13 +186,16 @@ export function parseStoredEmoji(raw: string | undefined, guild: Guild | null): 
     }
   }
 
+  // Other text is treated as a Unicode emoji; no guild lookup is needed.
   if (!named) {
     return { name: value };
   }
 
+  // Named emoji error: keep the invalid value out of saved embed components.
   throw new Error(`Could not find an emoji named ${named}.`);
 }
 
+/** Copy a Discord API embed into the editable stored-body shape. */
 export function embedToBody(embed: APIEmbed): EmbedBody {
   return {
     title: embed.title,
@@ -194,6 +218,7 @@ export function embedToBody(embed: APIEmbed): EmbedBody {
   };
 }
 
+/** Convert a stored emoji to the shape Discord components accept. */
 function toComponentEmoji(emoji: StoredEmoji) {
   return emoji.id
     ? { id: emoji.id, name: emoji.name, animated: emoji.animated }

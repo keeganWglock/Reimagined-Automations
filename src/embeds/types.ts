@@ -1,3 +1,11 @@
+/**
+ * Purpose: Defines saved embed, button, select, and reply data shapes.
+ * Edit: Update types alongside store migration and rendering.
+ * Stability: High: schema affects persisted embeds.
+ * Data: Types for data/embeds.json.
+ * Debug: Update runtime store migration and render rules when changing a field.
+ */
+// Serialized component emoji; custom emojis have an ID, Unicode emojis do not.
 export type StoredEmoji = {
   id?: string;
   name: string;
@@ -10,6 +18,7 @@ export type EmbedField = {
   inline: boolean;
 };
 
+// Editable Discord embed content persisted in data/embeds.json.
 export type EmbedBody = {
   title?: string;
   description?: string;
@@ -55,6 +64,7 @@ export type EmbedSelect = {
   options: EmbedSelectOption[];
 };
 
+// One saved editor record, including its posted message and component settings.
 export type SavedEmbed = {
   id: string;
   name: string;
@@ -68,10 +78,12 @@ export type SavedEmbed = {
   messageId?: string;
 };
 
+// Top-level persistent file shape; change this with a store migration.
 export type EmbedStore = {
   embeds: Record<string, SavedEmbed>;
 };
 
+/** Create the blank data model used when an editor session starts. */
 export function emptyEmbed(): EmbedBody {
   return {
     timestamp: false,

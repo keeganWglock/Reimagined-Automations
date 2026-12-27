@@ -1,3 +1,12 @@
+/**
+ * Purpose: Holds server IDs, channel IDs, roles, asset paths, package settings, and affiliate listings.
+ * Edit: Update IDs and content here when the Discord server or branding changes.
+ * Stability: High: incorrect IDs can break live routing and permissions.
+ * Data: Static guild/channel/role IDs; no runtime writes.
+ * Debug: Check the relevant Discord ID and bot permissions before changing routing.
+ */
+// Edit server IDs and asset paths here when moving the bot to another guild.
+// Stability: high impact; every live panel and permission check uses these IDs.
 export const config = {
   guildId: "1552418272664748052",
   brand: {
@@ -55,7 +64,23 @@ export const config = {
     customizationTicketCategory: "1585454162915627108",
     logChannel: "1585454620954599518",
     robloxGroupId: "766046325",
-    paymentShirtUrls: [] as string[],
+    // Only this Discord account can replace the Roblox cookie through the bot's DM.
+    robloxCookieOwnerDiscordId: "790316980209057812",
+    // Asset CreatorTargetId points to this group; Creator.Id is a separate record ID.
+    paymentGroupId: "766046325",
+    // Only these group-owned classic shirts may be repriced for package checkout.
+    paymentShirtUrls: [
+      "https://www.roblox.com/catalog/111904184269048",
+      "https://www.roblox.com/catalog/80251391657256",
+      "https://www.roblox.com/catalog/111013421899423",
+      "https://www.roblox.com/catalog/104790777799466",
+      "https://www.roblox.com/catalog/102809475915962",
+      "https://www.roblox.com/catalog/102922720220073",
+      "https://www.roblox.com/catalog/138559674873274",
+      "https://www.roblox.com/catalog/71225730701239",
+      "https://www.roblox.com/catalog/126267302952947",
+      "https://www.roblox.com/catalog/73906263929905",
+    ],
   },
 } as const;
 
@@ -67,6 +92,7 @@ export type AffiliateListing = {
   iconUrl?: string;
 };
 
+// Edit this list to add, remove, or change affiliate cards.
 export const affiliateListings: AffiliateListing[] = [
   {
     name: "Arizona State Roleplay",

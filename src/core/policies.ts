@@ -1,3 +1,11 @@
+/**
+ * Purpose: Stores the policy text shown in information panels.
+ * Edit: Edit the document strings and check Discord message length limits.
+ * Stability: Low: static content.
+ * Data: Static policy text.
+ * Debug: Check dashboard information index mapping when a page is missing.
+ */
+// Edit the displayed information pages here; dashboard menu keys must stay aligned.
 export const policyDocuments = {
   regulations: {
     title: "Community Regulations",

@@ -1,3 +1,10 @@
+/**
+ * Purpose: Builds the main dashboard and routes its information menu.
+ * Edit: Edit text, buttons, and menu IDs here; keep index.ts routing aligned.
+ * Stability: Medium: component IDs must match interaction routing.
+ * Data: Dashboard message ID in data/state.json.
+ * Debug: Check selected index key and panel message ID.
+ */
 import {
   ActionRowBuilder,
   AttachmentBuilder,
@@ -15,10 +22,11 @@ import {
   type Message,
   type SendableChannels,
 } from "discord.js";
-import { config } from "./config.js";
-import { componentEmoji, emojiMention, type EmojiMap } from "./emojis.js";
-import { projectPath } from "./state.js";
+import { config } from "../core/config.js";
+import { componentEmoji, emojiMention, type EmojiMap } from "../core/emojis.js";
+import { projectPath } from "../core/state.js";
 
+// Component IDs are part of Discord's posted messages; keep routing in index.ts aligned.
 export const dashboardIds = {
   support: "rd:dash:support",
   careers: "rd:dash:careers",
@@ -27,6 +35,7 @@ export const dashboardIds = {
 
 const bannerName = "RD_Dashboard.webp";
 
+// Menu labels and destinations for the dashboard's information selector.
 export const informationIndex = {
   regulations: {
     label: "Regulations",
@@ -45,6 +54,7 @@ export const informationIndex = {
   },
 } as const;
 
+/** Build the dashboard message, buttons, and information selector. */
 export function buildDashboardPayload(emojis: EmojiMap) {
   const banner = new AttachmentBuilder(projectPath(config.assets.dashboardBanner), {
     name: bannerName,
@@ -63,9 +73,7 @@ export function buildDashboardPayload(emojis: EmojiMap) {
       ),
     )
     .addTextDisplayComponents(
-      new TextDisplayBuilder().setContent(
-        brandEmoji ? `${brandEmoji} ${welcome}` : welcome,
-      ),
+      new TextDisplayBuilder().setContent(brandEmoji ? `${brandEmoji} ${welcome}` : welcome),
     )
     .addSeparatorComponents(
       new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small),
@@ -121,6 +129,7 @@ export function buildDashboardPayload(emojis: EmojiMap) {
   };
 }
 
+/** Send a new dashboard message in the configured channel. */
 export async function publishDashboard(
   channel: SendableChannels,
   emojis: EmojiMap,
@@ -128,6 +137,7 @@ export async function publishDashboard(
   return channel.send(buildDashboardPayload(emojis));
 }
 
+/** Edit an existing dashboard message or publish a replacement. */
 export async function refreshDashboard(
   channel: GuildTextBasedChannel,
   emojis: EmojiMap,
@@ -145,10 +155,12 @@ export async function refreshDashboard(
   return publishDashboard(channel, emojis);
 }
 
+/** Reset the menu after a user selects an information page. */
 export async function resetDashboardSelect(message: Message, emojis: EmojiMap): Promise<void> {
   await message.edit(buildDashboardPayload(emojis));
 }
 
+/** Attach a custom emoji to a dashboard button when available. */
 function withEmoji(button: ButtonBuilder, emoji?: EmojiMap[keyof EmojiMap]) {
   const resolved = componentEmoji(emoji);
   return resolved ? button.setEmoji(resolved) : button;

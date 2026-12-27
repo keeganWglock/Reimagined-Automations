@@ -4,22 +4,28 @@
   "private": true,
   "description": "A Discord bot",
   "type": "module",
-  "main": "dist/index.js",
+  "main": "src/index.ts",
   "scripts": {
     "dev": "tsx watch src/index.ts",
-    "build": "tsc",
-    "start": "node dist/index.js"
+    "build": "tsc --noEmit",
+    "check": "tsc --noEmit && tsc --noEmit -p tsconfig.tests.json",
+    "test": "node --import tsx --test tests/*.test.ts",
+    "format": "prettier --write \"src/**/*.ts\" \"tests/**/*.ts\"",
+    "format:check": "prettier --check \"src/**/*.ts\" \"tests/**/*.ts\"",
+    "diagnose": "tsx src/diagnose.ts",
+    "start": "tsx src/index.ts"
   },
   "engines": {
     "node": ">=18.0.0"
   },
   "dependencies": {
     "discord.js": "^14.28.1",
-    "dotenv": "^18.0.10"
+    "dotenv": "^18.0.10",
+    "tsx": "^4.23.16"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
-    "tsx": "^4.23.16",
+    "prettier": "^3.10.3",
     "typescript": "^7.1.2"
   }
 }

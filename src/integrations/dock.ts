@@ -1,3 +1,11 @@
+/**
+ * Purpose: Wraps Dock verification API requests, errors, and rate limiting.
+ * Edit: Update endpoint payloads and retry behavior here when Dock changes.
+ * Stability: High: external authentication dependency.
+ * Data: Dock API state is external; key and PID in .env.
+ * Debug: Check HTTP status, Dock error code, and request quota without logging the key.
+ */
+import { debugEvent, errorCode } from "../core/debug.js";
 const apiBase = "https://api.docksys.xyz/v2";
 const minRequestGapMs = 1000;
 
@@ -65,6 +73,7 @@ export type DockSession = {
   } | null;
 };
 
+/** Preserve HTTP status and Dock error codes so verification can show useful failures. */
 export class DockApiError extends Error {
   constructor(
     message: string,
@@ -78,10 +87,12 @@ export class DockApiError extends Error {
 
 let nextRequestAt = 0;
 
+/** Fetch Dock key capabilities during startup checks. */
 export async function getDockKeyInfo(): Promise<DockKeyInfo> {
   return dockRequest<DockKeyInfo>("/key");
 }
 
+/** Look up the Roblox account linked to a Discord user. */
 export async function getDiscordVerification(
   discordId: string,
   guildId: string,
@@ -93,6 +104,7 @@ export async function getDiscordVerification(
   return dockRequest<DockVerificationStatus>(`/verifications/discord?${params}`);
 }
 
+/** Create a Dock verification session for a Discord user. */
 export async function createVerificationSession(options: {
   pid: string;
   clientId: string;
@@ -113,6 +125,7 @@ export async function createVerificationSession(options: {
   });
 }
 
+/** Poll Dock for the latest status of a verification session. */
 export async function getVerificationSession(
   sessionId: string,
   waitSeconds = 25,
@@ -121,6 +134,7 @@ export async function getVerificationSession(
   return dockRequest<DockSession>(`/sessions/${sessionId}?wait=${wait}`);
 }
 
+/** Send an authenticated Dock request with rate-limit and in-progress retries. */
 async function dockRequest<T>(path: string, init: RequestInit = {}, attempt = 0): Promise<T> {
   const apiKey = process.env.DOCK_API_KEY;
   if (!apiKey) {
@@ -129,12 +143,38 @@ async function dockRequest<T>(path: string, init: RequestInit = {}, attempt = 0)
 
   await waitForFreePlanSlot();
 
-  const response = await fetch(`${apiBase}${path}`, {
-    ...init,
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      ...(init.headers ?? {}),
-    },
+  const phase = path.startsWith("/sessions/")
+    ? "session_poll"
+    : path.startsWith("/sessions")
+      ? "session_create"
+      : path.startsWith("/verifications/")
+        ? "link_lookup"
+        : "key_check";
+  const started = Date.now();
+
+  let response: Response;
+  try {
+    response = await fetch(`${apiBase}${path}`, {
+      ...init,
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        ...(init.headers ?? {}),
+      },
+    });
+  } catch (error) {
+    debugEvent("dock", "request_failed", {
+      phase,
+      count: attempt,
+      errorCode: errorCode(error),
+      durationMs: Date.now() - started,
+    });
+    throw error;
+  }
+  debugEvent("dock", "response", {
+    phase,
+    httpStatus: response.status,
+    count: attempt,
+    durationMs: Date.now() - started,
   });
 
   if (response.status === 304) {
@@ -146,12 +186,29 @@ async function dockRequest<T>(path: string, init: RequestInit = {}, attempt = 0)
     response.headers.get("Retry-After") ?? payload.meta?.rateLimit?.retryAfter ?? 1,
   );
 
+  // Rate-limit retries use the server's delay; keep the cap to avoid endless waits.
   if (response.status === 429 && attempt < 4) {
+    debugEvent("dock", "retry_scheduled", {
+      phase,
+      httpStatus: response.status,
+      count: attempt + 1,
+    });
     await sleep(Math.max(1, retryAfter) * 1000);
     return dockRequest<T>(path, init, attempt + 1);
   }
 
-  if (response.status === 503 && payload && "error" in payload && payload.error?.code === "IDEMPOTENCY_IN_PROGRESS" && attempt < 4) {
+  if (
+    response.status === 503 &&
+    payload &&
+    "error" in payload &&
+    payload.error?.code === "IDEMPOTENCY_IN_PROGRESS" &&
+    attempt < 4
+  ) {
+    debugEvent("dock", "retry_scheduled", {
+      phase,
+      httpStatus: response.status,
+      count: attempt + 1,
+    });
     await sleep(2000);
     return dockRequest<T>(path, init, attempt + 1);
   }
@@ -169,6 +226,7 @@ async function dockRequest<T>(path: string, init: RequestInit = {}, attempt = 0)
   return payload.data;
 }
 
+/** Space Dock requests to stay within the free-plan request interval. */
 async function waitForFreePlanSlot(): Promise<void> {
   const now = Date.now();
   const startAt = Math.max(now, nextRequestAt);
@@ -179,6 +237,7 @@ async function waitForFreePlanSlot(): Promise<void> {
   }
 }
 
+/** Wait before a rate-limit retry or poll. */
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }

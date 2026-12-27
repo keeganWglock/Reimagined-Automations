@@ -1,8 +1,16 @@
+/**
+ * Purpose: Reads and serializes panel and verification state in data/state.json.
+ * Edit: Extend BotState and use updateState for concurrent writes.
+ * Stability: High: persistent state; migration and write behavior need care.
+ * Data: data/state.json.
+ * Debug: Check JSON validity and saved message IDs before replacing state.
+ */
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+// This module lives in src/core. Resolve from the file so PM2 can use any cwd.
+const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const dataDir = path.join(rootDir, "data");
 const statePath = path.join(dataDir, "state.json");
 
@@ -20,8 +28,10 @@ export type BotState = {
   pendingVerifications?: Record<string, PendingVerification>;
 };
 
+// All panel and verification state writes share one queue to avoid lost updates.
 let writeQueue = Promise.resolve();
 
+/** Read persisted panel and verification state, using an empty state on first run. */
 export async function loadState(): Promise<BotState> {
   try {
     const raw = await readFile(statePath, "utf8");
@@ -34,6 +44,7 @@ export async function loadState(): Promise<BotState> {
   }
 }
 
+/** Queue a complete state write so simultaneous saves do not overlap. */
 export async function saveState(state: BotState): Promise<void> {
   writeQueue = writeQueue.then(async () => {
     await mkdir(dataDir, { recursive: true });
@@ -42,6 +53,7 @@ export async function saveState(state: BotState): Promise<void> {
   await writeQueue;
 }
 
+/** Read, change, and write state within one serialized update. */
 export async function updateState(
   updater: (state: BotState) => BotState | Promise<BotState>,
 ): Promise<BotState> {
@@ -56,6 +68,7 @@ export async function updateState(
   return nextState;
 }
 
+/** Resolve an asset or data path from the project root, independent of working directory. */
 export function projectPath(...parts: string[]): string {
   return path.join(rootDir, ...parts);
 }

@@ -1,3 +1,10 @@
+/**
+ * Purpose: Builds and publishes the affiliate panel.
+ * Edit: Edit affiliateListings in core/config.ts; change layout here.
+ * Stability: Medium: panel publishing edits a live message.
+ * Data: Affiliate message ID in data/state.json; listings in core/config.ts.
+ * Debug: Check destination permissions and saved message ID if refresh fails.
+ */
 import {
   ActionRowBuilder,
   AttachmentBuilder,
@@ -16,12 +23,13 @@ import {
   type Message,
   type SendableChannels,
 } from "discord.js";
-import { affiliateListings, config } from "./config.js";
-import { type EmojiMap } from "./emojis.js";
-import { projectPath } from "./state.js";
+import { affiliateListings, config } from "../core/config.js";
+import { type EmojiMap } from "../core/emojis.js";
+import { projectPath } from "../core/state.js";
 
 const bannerName = "RD_Affiliates.webp";
 
+/** Build the affiliate panel from configured listings and images. */
 export function buildAffiliatesPayload(emojis: EmojiMap) {
   const files = [
     new AttachmentBuilder(projectPath(config.assets.affiliatesBanner), {
@@ -52,7 +60,9 @@ export function buildAffiliatesPayload(emojis: EmojiMap) {
     );
 
   // Arizona is no longer an active affiliate. Keep the main panel and any other listings.
-  const activeListings = affiliateListings.filter(listing => listing.name.trim().toLowerCase() !== "arizona state roleplay");
+  const activeListings = affiliateListings.filter(
+    (listing) => listing.name.trim().toLowerCase() !== "arizona state roleplay",
+  );
   if (activeListings.length === 0) {
     container
       .addSeparatorComponents(
@@ -126,6 +136,7 @@ export function buildAffiliatesPayload(emojis: EmojiMap) {
   };
 }
 
+/** Post a new affiliate panel. */
 export async function publishAffiliatesPanel(
   channel: SendableChannels,
   emojis: EmojiMap,
@@ -133,6 +144,7 @@ export async function publishAffiliatesPanel(
   return channel.send(buildAffiliatesPayload(emojis));
 }
 
+/** Edit the saved affiliate panel or post a replacement. */
 export async function refreshAffiliatesPanel(
   channel: GuildTextBasedChannel,
   emojis: EmojiMap,
