@@ -227,10 +227,7 @@ async function publishPanel(client: Client, store: OrderStore) {
 export async function refreshServices(client: Client): Promise<void> {
   await serialOrder(async () => publishPanel(client, await loadOrders()));
 }
-function memberRole(
-  i: ButtonInteraction | StringSelectMenuInteraction | ModalSubmitInteraction,
-  id: string,
-): boolean {
+function memberRole(i: Pick<ButtonInteraction, "member">, id: string): boolean {
   const roles = i.member?.roles;
   return (
     !!id &&
@@ -239,13 +236,13 @@ function memberRole(
   );
 }
 function designerAllowed(
-  i: ButtonInteraction | ModalSubmitInteraction,
+  i: Pick<ButtonInteraction, "member">,
   order: ServiceOrder,
 ): boolean {
   return memberRole(i, serviceConfig.designerRoles[order.service]);
 }
 function employeeAllowed(
-  i: ButtonInteraction | ModalSubmitInteraction,
+  i: Pick<ButtonInteraction, "member">,
   order: ServiceOrder,
 ): boolean {
   return (
@@ -671,7 +668,14 @@ async function logOrder(
   order: ServiceOrder,
 ) {
   if (order.logMessageId) return;
-  if (!order.paidPaymentId || order.status !== "completed" || !order.designer)
+  if (
+    !order.paidPaymentId ||
+    !(
+      order.status === "completed" ||
+      (order.status === "closed" && order.completedAt)
+    ) ||
+    !order.designer
+  )
     throw new Error("Only completed, verified orders can be logged.");
   const payment = order.payments.find((p) => p.id === order.paidPaymentId);
   if (!payment?.transactionId) throw new Error("Verified transaction missing.");
@@ -695,7 +699,7 @@ async function logOrder(
     ));
   order.logMessageId = msg.id;
   await saveOrders(store);
-  if (order.completedMessageId) {
+  if (order.completedMessageId && !order.closure && order.status !== "closed") {
     const target = await orderChannel(client, order);
     await target.messages
       .edit(order.completedMessageId, completedPayload(order))
@@ -726,8 +730,8 @@ async function completeOrder(
   }
   await logOrder(client, store, order);
 }
-function assertCanClose(
-  i: ButtonInteraction | ModalSubmitInteraction,
+export function assertCanClose(
+  i: Pick<ButtonInteraction, "member" | "user">,
   order: ServiceOrder,
 ) {
   if (
@@ -737,31 +741,26 @@ function assertCanClose(
     throw new Error("Only authorized staff can close this order.");
   if (order.status === "closed")
     throw new Error("This order is already closed.");
-  if (
-    order.payments.some(
-      (p) =>
-        p.state !== "released" &&
-        !(p.state === "paid" && p.closedAt && p.panelDisabled),
-    )
-  )
-    throw new Error(
-      "An outstanding payment must be reconciled before closing.",
-    );
-  if (
-    order.paidPaymentId &&
-    (order.status !== "completed" || !order.logMessageId)
-  )
-    throw new Error("Complete and log the paid order before closing.");
 }
-async function closeOrder(
-  i: ButtonInteraction | ModalSubmitInteraction,
-  store: OrderStore,
+// Closing an order is not a payment cancellation or a refund. Retain every
+// reservation until the normal Roblox reconciliation can safely release it.
+export function markOrderClosing(
   order: ServiceOrder,
-  channel: TextChannel,
-  reason?: string,
+  closer: string,
+  reason: string,
 ) {
-  assertCanClose(i, order);
-  const log = await i.client.channels.fetch(serviceConfig.transcriptChannel);
+  if (!order.closure) {
+    if (!reason.trim() || reason.trim().length > 500)
+      throw new Error("Enter a closure reason of 1–500 characters.");
+    order.closure = { closer, reason: reason.trim(), closedAt: Date.now() };
+  }
+  for (const payment of order.payments) {
+    if (payment.state === "preparing" || payment.state === "active")
+      payment.state = "retired";
+  }
+}
+async function privateTranscriptChannel(client: Client) {
+  const log = await client.channels.fetch(serviceConfig.transcriptChannel);
   if (
     log?.type !== ChannelType.GuildText ||
     log.guildId !== config.guildId ||
@@ -772,17 +771,68 @@ async function closeOrder(
     throw new Error(
       "The transcript log channel must exist and be private. The order has been retained.",
     );
-  if (!order.closure) {
-    if (!reason?.trim() || reason.trim().length > 500)
-      throw new Error("Enter a closure reason of 1–500 characters.");
-    order.closure = {
-      closer: i.user.id,
-      reason: reason.trim(),
-      closedAt: Date.now(),
-    };
-    await saveOrders(store);
+  return log;
+}
+async function closeOrder(
+  i: ButtonInteraction | ModalSubmitInteraction,
+  store: OrderStore,
+  order: ServiceOrder,
+  channel: TextChannel,
+  reason?: string,
+) {
+  assertCanClose(i, order);
+  markOrderClosing(order, i.user.id, reason ?? "");
+  await saveOrders(store);
+  try {
+    await finishOrderClosure(i.client, store, order, channel);
+    await i
+      .editReply(
+        ephemeralContainerEdit({
+          body: `Order **${order.id}** closed. Transcript saved${order.closure?.dmFailed ? " in the staff log (customer DMs closed)" : " and sent to the customer"}.`,
+        }),
+      )
+      .catch(console.warn);
+  } catch (error) {
+    console.error(`Order closure ${order.id} queued:`, errorCode(error));
+    await i
+      .editReply(
+        ephemeralContainerEdit({
+          body: "Closure queued. The ticket is retained until its transcripts and staff log are saved. The bot will retry automatically; staff can also retry Close.",
+        }),
+      )
+      .catch(console.warn);
   }
+}
+export async function finishOrderClosure(
+  client: Client,
+  store: OrderStore,
+  order: ServiceOrder,
+  channel: TextChannel,
+  deps = {
+    save: saveOrders,
+    transcript: createTranscript,
+    checkLimit: checkTranscriptLimit,
+  },
+) {
   const closure = order.closure;
+  if (!closure || !client.user) throw new Error("Closure is not ready.");
+  const botId = client.user.id;
+  const log = await privateTranscriptChannel(client);
+  // Disable old checkout controls without waiting for Roblox price changes.
+  for (const payment of order.payments) {
+    if (payment.panelDisabled) continue;
+    try {
+      const message = await findPaymentPanel(channel, order, payment);
+      if (message) await message.edit(paymentPayload(order, payment));
+      payment.panelDisabled = true;
+      await deps.save(store);
+    } catch (error) {
+      console.warn(
+        `Order ${order.id}: could not disable payment panel:`,
+        errorCode(error),
+      );
+    }
+  }
   // Freeze the order before capturing history, and keep it available to staff if any step fails.
   await channel.permissionOverwrites.edit(order.owner, {
     SendMessages: false,
@@ -809,40 +859,40 @@ async function closeOrder(
     if (!thread.archived) await thread.setArchived(true);
   }
   if (!closure.transcript) {
-    await checkTranscriptLimit(channel);
-    closure.transcript = await createTranscript(
+    await deps.checkLimit(channel);
+    closure.transcript = await deps.transcript(
       { id: `order-${order.id}`, channelId: channel.id },
-      i.client.user.id,
+      botId,
       channel.id,
     );
-    await saveOrders(store);
+    await deps.save(store);
   }
   // The reference thread is a separate Discord channel; preserve it before deleting the parent.
   if (thread && !closure.referencesTranscript) {
-    await checkTranscriptLimit(thread);
-    closure.referencesTranscript = await createTranscript(
+    await deps.checkLimit(thread);
+    closure.referencesTranscript = await deps.transcript(
       { id: `order-${order.id}-references`, channelId: thread.id },
-      i.client.user.id,
+      botId,
       thread.id,
     );
-    await saveOrders(store);
+    await deps.save(store);
   }
   if (!closure.logMessageId) {
     const recent = await log.messages.fetch({ limit: 100 });
     const existing = recent.find(
       (m) =>
-        m.author.id === i.client.user.id &&
+        m.author.id === botId &&
         JSON.stringify(m.components).includes(`**Order #:** ${order.id}\\n`) &&
         JSON.stringify(m.components).includes("## Order Closed"),
     );
     closure.logMessageId = (
       existing ?? (await log.send(orderTranscriptPayload(order, true)))
     ).id;
-    await saveOrders(store);
+    await deps.save(store);
   }
   if (!closure.dmSent && !closure.dmFailed) {
     try {
-      const customer = await i.client.users.fetch(order.owner);
+      const customer = await client.users.fetch(order.owner);
       await customer.send(orderTranscriptPayload(order));
       closure.dmSent = true;
     } catch (error) {
@@ -850,24 +900,18 @@ async function closeOrder(
       if (Number((error as { code?: number }).code) !== 50007) throw error;
       closure.dmFailed = true;
     }
-    await saveOrders(store);
+    await deps.save(store);
   }
   if (closure.dmFailed)
     console.warn(
       `Order ${order.id}: customer DMs closed; transcript is in staff log ${closure.logMessageId}.`,
     );
-  await i
-    .editReply(
-      ephemeralContainerEdit({
-        body: `Order **${order.id}** closed. Transcript saved${closure.dmFailed ? " in the staff log (customer DMs closed)" : " and sent to the customer"}.`,
-      }),
-    )
-    .catch(console.warn);
   await channel.delete(
     `Order ${order.id} closed after transcript preservation`,
   );
   order.status = "closed";
-  await saveOrders(store);
+  for (const payment of order.payments) payment.panelDisabled = true;
+  await deps.save(store);
 }
 
 // Both checkout systems use the configured group shirts. A shared lock guards selection and durable reservation.
@@ -1047,10 +1091,13 @@ async function stopPayment(
     await saveOrders(store);
   }
   if (!payment.panelDisabled) {
-    const channel = await orderChannel(client, order).catch((e) => {
-      if (Number(e.code) === 10003) return null;
-      throw e;
-    });
+    const channel =
+      order.status === "closed"
+        ? null
+        : await orderChannel(client, order).catch((e) => {
+            if (Number(e.code) === 10003) return null;
+            throw e;
+          });
     const msg = channel
       ? await findPaymentPanel(channel, order, payment)
       : null;
@@ -1067,7 +1114,8 @@ async function notifyPayment(
   if (
     !order.paidPaymentId ||
     order.paymentConfirmedMessageId ||
-    order.status === "closed"
+    order.status === "closed" ||
+    order.closure
   )
     return;
   const channel = await orderChannel(client, order);
@@ -1110,6 +1158,12 @@ async function recordPayment(
 ) {
   payment.transactionId = sale;
   payment.state = "paid";
+  if (order.closure || order.status === "closed") {
+    // A late payment must never reopen an order or trigger designer earnings.
+    if (!order.paidPaymentId) order.paidPaymentId = payment.id;
+    await saveOrders(store);
+    return;
+  }
   if (order.paidPaymentId && order.paidPaymentId !== payment.id) {
     await saveOrders(store);
     await stopPayment(client, store, order, payment).catch(console.error);
@@ -1465,6 +1519,72 @@ export async function handleOrderMessage(
   readOrders: typeof loadOrders = loadOrders,
 ): Promise<boolean> {
   if (message.author.bot || message.guildId !== config.guildId) return false;
+  const closeCommand = /^-close(?:\s+([\s\S]+))?$/i.exec(
+    message.content.trim(),
+  );
+  if (closeCommand) {
+    const current = Object.values((await readOrders()).orders).find(
+      (order) =>
+        order.channelId === message.channelId && order.status !== "closed",
+    );
+    if (!current || !message.channel.isSendable()) return false;
+    const actor = { user: message.author, member: message.member };
+    try {
+      assertCanClose(actor, current);
+      const reason = (closeCommand[1] ?? "").trim();
+      if (!current.closure && (!reason || reason.length > 500))
+        throw new Error("Usage: -close <reason (1–500 characters)>.");
+      await message.channel.send(
+        notice(
+          "Order",
+          "Closure requested. The transcript will be saved before the channel is removed.",
+        ),
+      );
+      await serialOrder(async () => {
+        const store = await readOrders();
+        const order = store.orders[current.id];
+        if (
+          !order ||
+          order.channelId !== message.channelId ||
+          order.status === "closed"
+        )
+          return;
+        assertCanClose(actor, order);
+        markOrderClosing(order, message.author.id, reason);
+        await saveOrders(store);
+        try {
+          await finishOrderClosure(
+            message.client,
+            store,
+            order,
+            await orderChannel(message.client, order),
+          );
+        } catch (error) {
+          console.warn(`Order closure ${order.id} queued:`, errorCode(error));
+          if (message.channel.isSendable())
+            await message.channel
+              .send(
+                notice(
+                  "Order",
+                  "Closure is queued. The bot will retry transcript generation; the ticket is retained for now.",
+                ),
+              )
+              .catch(() => undefined);
+        }
+      });
+    } catch (error) {
+      if (message.channel.isSendable())
+        await message.channel
+          .send(
+            notice(
+              "Order",
+              error instanceof Error ? error.message : "Unable to close order.",
+            ),
+          )
+          .catch(() => undefined);
+    }
+    return true;
+  }
   const command = /^-(pr|completed)(?:\s+([\s\S]+))?$/i.exec(
     message.content.trim(),
   );
@@ -1610,6 +1730,18 @@ export async function handleOrderMessage(
   }
   return true;
 }
+export function needsClosedPaymentReview(
+  order: ServiceOrder,
+  payment: OrderPayment,
+): boolean {
+  return (
+    !!order.closure &&
+    payment.state === "paid" &&
+    !!payment.transactionId &&
+    !payment.closureReviewMessageId &&
+    (!order.completedAt || order.paidPaymentId !== payment.id)
+  );
+}
 export function startOrderMaintenance(client: Client): void {
   let busy = false;
   const sweep = async () => {
@@ -1619,49 +1751,111 @@ export function startOrderMaintenance(client: Client): void {
       await serialOrder(async () => {
         const store = await loadOrders();
         for (const order of Object.values(store.orders)) {
-          if (order.closure) continue;
-          try {
-            if (order.status === "ready" && !order.readyMessageId)
-              await (async () =>
-                notifyReady(
-                  await orderChannel(client, order),
-                  store,
-                  order,
-                ))().catch(console.error);
-            if (
-              order.status === "onboarding" &&
-              order.confirmed &&
-              order.referenceReceived
-            )
-              await (async () =>
-                advanceOnboarding(
-                  await orderChannel(client, order),
-                  store,
-                  order,
-                ))().catch(console.error);
-            if (
-              order.designer &&
-              !order.designerMessageId &&
-              !["completed", "closed"].includes(order.status)
-            ) {
-              const channel = await orderChannel(client, order);
-              const message = await channel.send(designerPayload(order));
-              order.designerMessageId = message.id;
-              await saveOrders(store);
-              await message.pin().catch(console.warn);
+          if (order.closure && order.status !== "closed") {
+            try {
+              const channel = await orderChannel(client, order).catch(
+                (error) => {
+                  if (
+                    Number((error as { code?: number }).code) === 10003 &&
+                    order.closure?.logMessageId &&
+                    (order.closure.dmSent || order.closure.dmFailed)
+                  )
+                    return null;
+                  throw error;
+                },
+              );
+              if (channel)
+                await finishOrderClosure(client, store, order, channel);
+              else {
+                order.status = "closed";
+                for (const payment of order.payments)
+                  payment.panelDisabled = true;
+                await saveOrders(store);
+              }
+            } catch (error) {
+              console.error(
+                `Order closure retry ${order.id}:`,
+                errorCode(error),
+              );
             }
-            if (order.paidPaymentId && !order.paymentConfirmedMessageId)
-              await notifyPayment(client, store, order).catch(console.error);
-            if (order.status === "completed" && !order.logMessageId)
+          }
+          try {
+            if (!order.closure && order.status !== "closed") {
+              if (order.status === "ready" && !order.readyMessageId)
+                await (async () =>
+                  notifyReady(
+                    await orderChannel(client, order),
+                    store,
+                    order,
+                  ))().catch(console.error);
+              if (
+                order.status === "onboarding" &&
+                order.confirmed &&
+                order.referenceReceived
+              )
+                await (async () =>
+                  advanceOnboarding(
+                    await orderChannel(client, order),
+                    store,
+                    order,
+                  ))().catch(console.error);
+              if (
+                order.designer &&
+                !order.designerMessageId &&
+                !["completed", "closed"].includes(order.status)
+              ) {
+                const channel = await orderChannel(client, order);
+                const message = await channel.send(designerPayload(order));
+                order.designerMessageId = message.id;
+                await saveOrders(store);
+                await message.pin().catch(console.warn);
+              }
+              if (order.paidPaymentId && !order.paymentConfirmedMessageId)
+                await notifyPayment(client, store, order).catch(console.error);
+            }
+            if (
+              (order.status === "completed" ||
+                (order.status === "closed" && order.completedAt)) &&
+              !order.logMessageId
+            )
               await logOrder(client, store, order).catch(console.error);
             for (const payment of order.payments) {
               if (payment.state === "released") continue;
               if (payment.state === "paid") {
+                if (needsClosedPaymentReview(order, payment)) {
+                  try {
+                    const log = await privateTranscriptChannel(client);
+                    const marker = `Payment reference: ${payment.id}`;
+                    const recent = await log.messages.fetch({ limit: 100 });
+                    const old = recent.find(
+                      (m) =>
+                        m.author.id === client.user?.id &&
+                        JSON.stringify(m.components).includes(marker),
+                    );
+                    payment.closureReviewMessageId = (
+                      old ??
+                      (await log.send(
+                        notice(
+                          "Closed Order Payment – Staff Review",
+                          `Order **${order.id}** was closed with a verified payment of **${payment.charged} R$**. Customer: <@${order.owner}>. Review fulfillment or refund before paying out.\n-# ${marker}`,
+                        ),
+                      ))
+                    ).id;
+                    await saveOrders(store);
+                  } catch (error) {
+                    console.error(
+                      `Closed order payment review ${order.id}:`,
+                      errorCode(error),
+                    );
+                  }
+                }
                 if (!payment.closedAt || !payment.panelDisabled)
                   await stopPayment(client, store, order, payment);
                 continue;
               }
               if (
+                !order.closure &&
+                order.status !== "closed" &&
                 payment.state === "active" &&
                 !payment.messageId &&
                 !order.paidPaymentId &&

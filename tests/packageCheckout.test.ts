@@ -9,7 +9,10 @@ import {
   shirtId,
   updateShirtPrice,
 } from "../src/commerce/roblox.ts";
-import { availablePaymentShirts, inspectPaymentShirts } from "../src/commerce/packages.ts";
+import {
+  availablePaymentShirts,
+  inspectPaymentShirts,
+} from "../src/commerce/packages.ts";
 
 test("only the ten supplied shirts are available for checkout", () => {
   assert.equal(config.packages.paymentGroupId, "766046325");
@@ -33,22 +36,31 @@ test("checkout offers free shirts and releases cancelled reservations", () => {
   const first = "111904184269048";
   assert.equal(availablePaymentShirts({}).length, 10);
   assert.equal(
-    availablePaymentShirts({ active: { assetId: first, status: "awaiting-payment" } }).length,
+    availablePaymentShirts({
+      active: { assetId: first, status: "awaiting-payment" },
+    }).length,
     9,
   );
   assert.equal(
-    availablePaymentShirts({ cancelled: { assetId: first, status: "cancelled" } }).length,
+    availablePaymentShirts({
+      cancelled: { assetId: first, status: "cancelled" },
+    }).length,
     10,
   );
   assert.equal(
-    availablePaymentShirts({ retired: { assetId: first, status: "retired", shirtClosed: true } })
-      .length,
+    availablePaymentShirts({
+      retired: { assetId: first, status: "retired", shirtClosed: true },
+    }).length,
     9,
   );
 });
 
 test("shirt pool diagnostics identify the reason for each reservation", () => {
-  const [first, second, third] = ["111904184269048", "80251391657256", "111013421899423"];
+  const [first, second, third] = [
+    "111904184269048",
+    "80251391657256",
+    "111013421899423",
+  ];
   const pool = inspectPaymentShirts({
     active: { assetId: first, status: "awaiting-payment" },
     retired: { assetId: second, status: "retired", shirtClosed: true },
@@ -64,7 +76,11 @@ test("shirt pool diagnostics identify the reason for each reservation", () => {
 test("shirt ownership uses CreatorTargetId rather than the creator record ID", () => {
   assert.equal(
     isPaymentGroupShirt({
-      Creator: { Id: 11362748660, CreatorTargetId: 766046325, CreatorType: "Group" },
+      Creator: {
+        Id: 11362748660,
+        CreatorTargetId: 766046325,
+        CreatorType: "Group",
+      },
       AssetTypeId: 2,
     }),
     true,
@@ -82,7 +98,10 @@ test("package pricing and shirt updates enforce the 30 Robux minimum", async () 
   assert.equal(minimumPackagePrice, 30);
   assert.equal(chargedPrice(30), 43); // Includes the existing 30 percent Roblox fee.
   assert.throws(() => chargedPrice(29), /at least 30 Robux/);
-  await assert.rejects(updateShirtPrice("111904184269048", 29), /below 30 Robux/);
+  await assert.rejects(
+    updateShirtPrice("111904184269048", 29),
+    /below 30 Robux/,
+  );
 });
 
 test("Dock account lookup handles both a linked account and no link", async () => {
@@ -94,14 +113,22 @@ test("Dock account lookup handles both a linked account and no link", async () =
       new Response(
         JSON.stringify({
           status: 200,
-          data: { linked: true, discordId: "buyer", robloxId: "123", lastVerifiedAt: null },
+          data: {
+            linked: true,
+            discordId: "buyer",
+            robloxId: "123",
+            lastVerifiedAt: null,
+          },
         }),
         { status: 200 },
       );
     assert.equal(await dockLinkedRobloxId("buyer"), "123");
     globalThis.fetch = async () =>
       new Response(
-        JSON.stringify({ status: 404, error: { code: "LINK_NOT_FOUND", message: "No link" } }),
+        JSON.stringify({
+          status: 404,
+          error: { code: "LINK_NOT_FOUND", message: "No link" },
+        }),
         { status: 404 },
       );
     assert.equal(await dockLinkedRobloxId("buyer"), undefined);
@@ -125,11 +152,39 @@ test("published rotation shirt uses collectible pricing and off-sale endpoints",
     globalThis.fetch = async (input, init) => {
       const url = String(input);
       if (url === `https://economy.roblox.com/v2/assets/${assetId}/details`) {
-        return Response.json({ Creator: { CreatorTargetId: 766046325, CreatorType: "Group" }, AssetTypeId: 2, IsForSale: forSale, PriceInRobux: price, CollectibleItemId: collectible });
+        return Response.json({
+          Creator: { CreatorTargetId: 766046325, CreatorType: "Group" },
+          AssetTypeId: 2,
+          IsForSale: forSale,
+          PriceInRobux: price,
+          CollectibleItemId: collectible,
+        });
       }
-      assert.equal(url, `https://itemconfiguration.roblox.com/v1/collectibles/${collectible}`);
+      assert.equal(
+        url,
+        `https://itemconfiguration.roblox.com/v1/collectibles/${collectible}`,
+      );
       assert.equal(init?.method, "PATCH");
       const body = JSON.parse(String(init.body));
+      for (const field of [
+        "saleStatus",
+        "priceInRobux",
+        "priceOffset",
+        "isFree",
+        "optOutFromRegionalPricing",
+        "quantityLimitPerUser",
+        "resaleRestriction",
+        "saleLocationConfiguration",
+      ]) {
+        if (body[field] == null)
+          return Response.json({ errors: [{ code: 8 }] }, { status: 400 });
+      }
+      assert.deepEqual(body.saleLocationConfiguration, {
+        places: [],
+        saleLocationType: 1,
+      });
+      assert.equal(body.quantityLimitPerUser, 0);
+      assert.equal(body.resaleRestriction, 2);
       changes.push(body);
       forSale = body.saleStatus === 0;
       if (forSale) price = body.priceInRobux;
@@ -142,7 +197,7 @@ test("published rotation shirt uses collectible pricing and off-sale endpoints",
     const { closeShirt } = await import("../src/commerce/roblox.ts");
     await closeShirt(assetId);
     assert.equal(forSale, false);
-    assert.deepEqual(changes[1], { saleStatus: 1 });
+    assert.deepEqual(changes[1], { ...changes[0], saleStatus: 1 });
   } finally {
     globalThis.fetch = originalFetch;
     if (previousCookie === undefined) delete process.env.ROBLOX_COOKIE;

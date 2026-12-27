@@ -180,7 +180,7 @@ client.once(Events.ClientReady, async (readyClient) => {
     ],
   });
   console.log(
-    `Logged in as ${readyClient.user.tag} (${readyClient.user.id}) | RD services and orders v13 | PID ${process.pid}`,
+    `Logged in as ${readyClient.user.tag} (${readyClient.user.id}) | RD services and orders v14 | PID ${process.pid}`,
   );
 
   console.log(`Configured guild: ${config.guildId}`);
@@ -309,7 +309,7 @@ client.on(Events.GuildMemberAdd, async (member) => {
 client.on(Events.MessageCreate, (message) => {
   if (message.author.bot || message.guildId !== config.guildId) return;
   if (
-    /^-(mc|tax|funds|pr|completed|add|remove|rename|cr)(?:\s|$)/i.test(
+    /^-(mc|tax|funds|pr|completed|close|add|remove|rename|cr)(?:\s|$)/i.test(
       message.content.trim(),
     )
   ) {

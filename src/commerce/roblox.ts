@@ -343,18 +343,31 @@ async function configureShirt(
         );
     }
   }
-  // Update only the necessary sale and pricing fields; never publish or pay a publishing fee automatically.
+  // Published non-limited classic clothing requires a complete configuration
+  // request. Keep payment items non-resellable and disable regional discounts
+  // so the amount a customer pays matches the recorded payment.
+  const currentPrice = asset.PriceInRobux;
+  const configuredPrice = price ?? currentPrice;
+  if (
+    typeof configuredPrice !== "number" ||
+    !Number.isSafeInteger(configuredPrice) ||
+    configuredPrice <= 0
+  )
+    throw new Error(
+      `Cannot safely configure shirt ${assetId}: Roblox did not return a valid existing price.`,
+    );
   await request(
     `https://itemconfiguration.roblox.com/v1/collectibles/${id}`,
-    price === undefined
-      ? { saleStatus: 1 }
-      : {
-          saleStatus: 0,
-          priceInRobux: price,
-          priceOffset: 0,
-          isFree: false,
-          optOutFromRegionalPricing: true,
-        },
+    {
+      saleStatus: price === undefined ? 1 : 0,
+      priceInRobux: configuredPrice,
+      priceOffset: 0,
+      isFree: false,
+      optOutFromRegionalPricing: true,
+      quantityLimitPerUser: 0,
+      resaleRestriction: 2,
+      saleLocationConfiguration: { places: [], saleLocationType: 1 },
+    },
     "PATCH",
     assetId,
   );

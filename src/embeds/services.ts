@@ -26,7 +26,11 @@ import {
   type ServiceStatus,
   type ServiceName,
 } from "../core/serviceConfig.js";
-import type { ServiceOrder, OrderPayment, OrderStore } from "../commerce/orderStore.js";
+import type {
+  ServiceOrder,
+  OrderPayment,
+  OrderStore,
+} from "../commerce/orderStore.js";
 export type StatusIcons = Partial<Record<ServiceStatus, string>>;
 const fallback: Record<ServiceStatus, string> = {
   opened: "🟢 **OPENED**",
@@ -41,7 +45,10 @@ const description: Record<ServiceStatus, string> = {
   reimagined: "Orders are available to Reimagined+ members only.",
 };
 const text = (s: string) => new TextDisplayBuilder().setContent(s);
-const sep = () => new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small);
+const sep = () =>
+  new SeparatorBuilder()
+    .setDivider(true)
+    .setSpacing(SeparatorSpacingSize.Small);
 const container = () => new ContainerBuilder().clearAccentColor();
 const safe = (s: string) => escapeMarkdown(s).replaceAll("@", "@\u200b");
 const none = { parse: [] as never[] };
@@ -57,12 +64,18 @@ const row = (...buttons: ButtonBuilder[]) =>
   new ActionRowBuilder<ButtonBuilder>().addComponents(buttons);
 const banner = (file: string) =>
   new MediaGalleryBuilder().addItems(
-    new MediaGalleryItemBuilder().setURL(`attachment://${file.split("/").pop()}`),
+    new MediaGalleryItemBuilder().setURL(
+      `attachment://${file.split("/").pop()}`,
+    ),
   );
-const file = (p: string) => new AttachmentBuilder(projectPath(p), { name: p.split("/").pop()! });
-const badge = (status: ServiceStatus, icons: StatusIcons) => icons[status] || fallback[status];
+const file = (p: string) =>
+  new AttachmentBuilder(projectPath(p), { name: p.split("/").pop()! });
+const badge = (status: ServiceStatus, icons: StatusIcons) =>
+  icons[status] || fallback[status];
 const statusLines = (statuses: OrderStore["statuses"], icons: StatusIcons) =>
-  serviceNames.map((name) => `**${name}** • ${badge(statuses[name], icons)}`).join("\n");
+  serviceNames
+    .map((name) => `**${name}** • ${badge(statuses[name], icons)}`)
+    .join("\n");
 export function servicesPayload() {
   const panel = container()
     .addMediaGalleryComponents(banner(serviceConfig.servicesBanner))
@@ -84,7 +97,9 @@ export function servicesPayload() {
         new StringSelectMenuBuilder()
           .setCustomId("rd:order:select")
           .setPlaceholder("Select an order type")
-          .addOptions(serviceNames.map((name) => ({ label: name, value: name }))),
+          .addOptions(
+            serviceNames.map((name) => ({ label: name, value: name })),
+          ),
       ),
     );
   return {
@@ -94,7 +109,10 @@ export function servicesPayload() {
     allowedMentions: none,
   };
 }
-export function statusPayload(statuses: OrderStore["statuses"], icons: StatusIcons) {
+export function statusPayload(
+  statuses: OrderStore["statuses"],
+  icons: StatusIcons,
+) {
   const panel = container()
     .addMediaGalleryComponents(banner(serviceConfig.statusBanner))
     .addSeparatorComponents(sep())
@@ -102,7 +120,11 @@ export function statusPayload(statuses: OrderStore["statuses"], icons: StatusIco
       text(
         "## Order Statuses\nCheck availability before opening an order. Please allow our team time to update the statuses as needed.",
       ),
-      text(statusNames.map((s) => `${badge(s, icons)} • ${description[s]}`).join("\n")),
+      text(
+        statusNames
+          .map((s) => `${badge(s, icons)} • ${description[s]}`)
+          .join("\n"),
+      ),
       text(`## Current Statuses\n${statusLines(statuses, icons)}`),
     );
   return {
@@ -115,7 +137,9 @@ export function statusPayload(statuses: OrderStore["statuses"], icons: StatusIco
 export function notice(title: string, body: string) {
   return {
     flags: MessageFlags.IsComponentsV2 as const,
-    components: [container().addTextDisplayComponents(text(`## ${title}\n${body}`))],
+    components: [
+      container().addTextDisplayComponents(text(`## ${title}\n${body}`)),
+    ],
     allowedMentions: none,
   };
 }
@@ -148,9 +172,21 @@ export function openingPayload(order: ServiceOrder) {
     )
     .addActionRowComponents(
       row(
-        button(`rd:order:confirm:${order.id}`, "Confirm Onboarding", locked || order.confirmed),
+        button(
+          `rd:order:confirm:${order.id}`,
+          "Confirm Onboarding",
+          locked || order.confirmed,
+        ),
         button(`rd:order:edit:${order.id}`, "Edit Onboarding", locked),
-        link(`https://discord.com/channels/${config.guildId}/${order.threadId}`, "References"),
+        link(
+          `https://discord.com/channels/${config.guildId}/${order.threadId}`,
+          "References",
+        ),
+        button(
+          `rd:order:close:${order.id}`,
+          "Close",
+          order.status === "closed",
+        ),
       ),
     );
   return {
@@ -177,7 +213,7 @@ export function readyPayload(order: ServiceOrder, role: string) {
         button(
           `rd:order:close:${order.id}`,
           "Close",
-          order.status === "closed" || !!order.designer,
+          order.status === "closed",
         ),
       ),
     );
@@ -188,7 +224,10 @@ export function readyPayload(order: ServiceOrder, role: string) {
   };
 }
 export function designerPayload(order: ServiceOrder) {
-  const done = order.status === "completed" || order.status === "closed" || !!order.closure;
+  const done =
+    order.status === "completed" ||
+    order.status === "closed" ||
+    !!order.closure;
   const panel = container()
     .addTextDisplayComponents(
       text(
@@ -201,7 +240,11 @@ export function designerPayload(order: ServiceOrder) {
         button(`rd:order:state:${order.id}:hold`, "On Hold", done),
         button(`rd:order:state:${order.id}:payment`, "Payment Required", done),
         button(`rd:order:state:${order.id}:completed`, "Completed", done),
-        button(`rd:order:close:${order.id}`, "Close", order.status === "closed"),
+        button(
+          `rd:order:close:${order.id}`,
+          "Close",
+          order.status === "closed",
+        ),
       ),
     );
   return {
@@ -212,6 +255,8 @@ export function designerPayload(order: ServiceOrder) {
 }
 export function paymentPayload(order: ServiceOrder, payment: OrderPayment) {
   const active =
+    !order.closure &&
+    order.status !== "closed" &&
     payment.state === "active" &&
     !payment.closedAt &&
     Date.parse(payment.expiresAt) > Date.now() &&
@@ -228,9 +273,16 @@ export function paymentPayload(order: ServiceOrder, payment: OrderPayment) {
         button(
           `rd:order:paid:${order.id}:${payment.id}`,
           "I've Paid",
-          !!order.paidPaymentId || payment.state === "released",
+          !!order.closure ||
+            order.status === "closed" ||
+            !!order.paidPaymentId ||
+            payment.state === "released",
         ),
-        button(`rd:order:swap:${order.id}:${payment.id}`, "Already Owned? Swap Item", !active),
+        button(
+          `rd:order:swap:${order.id}:${payment.id}`,
+          "Already Owned? Swap Item",
+          !active,
+        ),
       ),
     );
   return {
@@ -257,11 +309,15 @@ export function completedPayload(order: ServiceOrder) {
     )
     .addActionRowComponents(
       row(
-        button(`rd:order:log:${order.id}`, "Log Order – Designer Only", !!order.logMessageId),
+        button(
+          `rd:order:log:${order.id}`,
+          "Log Order – Designer Only",
+          !!order.logMessageId || !!order.closure,
+        ),
         button(
           `rd:order:close:${order.id}`,
           "Close",
-          !order.logMessageId || order.status === "closed",
+          order.status === "closed",
         ),
       ),
     );

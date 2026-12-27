@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { Message, TextChannel } from "discord.js";
+import {
+  ChannelType,
+  type Client,
+  type Message,
+  type TextChannel,
+} from "discord.js";
 import { config } from "../src/core/config.ts";
 import { serviceConfig } from "../src/core/serviceConfig.ts";
 import {
@@ -17,12 +22,22 @@ import {
 } from "../src/commerce/paymentPool.ts";
 import { availablePaymentShirts } from "../src/commerce/packages.ts";
 import { chargedPrice, shirtId } from "../src/commerce/roblox.ts";
-import { handleOrderMessage, orderCommands, queueOrderRename } from "../src/commerce/orders.ts";
+import {
+  assertCanClose,
+  markOrderClosing,
+  needsClosedPaymentReview,
+  finishOrderClosure,
+  handleOrderMessage,
+  orderCommands,
+  queueOrderRename,
+} from "../src/commerce/orders.ts";
 import {
   servicesPayload,
   statusPayload,
   openingPayload,
   readyPayload,
+  designerPayload,
+  completedPayload,
   paymentPayload,
   orderLogPayload,
   orderTranscriptPayload,
@@ -59,7 +74,10 @@ const payment: OrderPayment = {
 };
 
 test("orders share exactly the same ten rotation shirts as packages", () => {
-  assert.deepEqual(serviceConfig.paymentShirtUrls, config.packages.paymentShirtUrls);
+  assert.deepEqual(
+    serviceConfig.paymentShirtUrls,
+    config.packages.paymentShirtUrls,
+  );
   assert.equal(new Set(serviceConfig.paymentShirtUrls.map(shirtId)).size, 10);
   assert.equal(serviceConfig.logChannel, "1585454620954599518");
   assert.equal(serviceConfig.transcriptChannel, "1585455695845925007");
@@ -73,8 +91,14 @@ test("active and retired reservations block both checkout pools; released shirts
   };
   const candidates = availablePaymentShirts(packageOrders);
   assert.equal(packageShirtReserved(packageOrders.existing), true);
-  assert.equal(packageShirtReserved({ status: "retired", shirtClosed: true }), true);
-  assert.equal(packageShirtReserved({ status: "delivered", shirtClosed: true }), false);
+  assert.equal(
+    packageShirtReserved({ status: "retired", shirtClosed: true }),
+    true,
+  );
+  assert.equal(
+    packageShirtReserved({ status: "delivered", shirtClosed: true }),
+    false,
+  );
   assert.equal(orderShirtReserved(payment), true);
   assert.equal(
     orderShirtReserved({
@@ -105,7 +129,9 @@ test("active and retired reservations block both checkout pools; released shirts
   assert.equal(orderShirtReserved({ ...payment, state: "released" }), false);
   const free = freeRotationShirts(candidates, new Set([second]));
   assert.equal(free.length, 8);
-  assert.ok(free.every((url) => shirtId(url) !== first && shirtId(url) !== second));
+  assert.ok(
+    free.every((url) => shirtId(url) !== first && shirtId(url) !== second),
+  );
 });
 
 test("shared reservation lock prevents simultaneous selection and survives failed work", async () => {
@@ -155,12 +181,20 @@ test("service command and panels serialize with separate statuses and exact depa
   assert.equal(openingPayload(sample).components.length, 2);
   const ready = readyPayload(sample, serviceConfig.designerRoles.Liveries);
   assert.deepEqual(ready.allowedMentions.roles, ["1585424993578389625"]);
-  assert.doesNotMatch(JSON.stringify(ready.components), new RegExp(serviceConfig.designerRole));
+  assert.doesNotMatch(
+    JSON.stringify(ready.components),
+    new RegExp(serviceConfig.designerRole),
+  );
 });
 
 test("payment and transcript payloads use correct 90% payout and one customer link", () => {
-  assert.match(JSON.stringify(paymentPayload(sample, payment).components), /1,000 R\$/);
-  const log = JSON.stringify(orderLogPayload(sample, payment, "designer", "customer").components);
+  assert.match(
+    JSON.stringify(paymentPayload(sample, payment).components),
+    /1,000 R\$/,
+  );
+  const log = JSON.stringify(
+    orderLogPayload(sample, payment, "designer", "customer").components,
+  );
   assert.match(log, /Designer Earnings \(90%\):\*\* 630 R\$/);
   const closed = {
     ...sample,
@@ -289,4 +323,207 @@ test("slow channel renames do not block order work and coalesce newer status nam
     await new Promise<void>((resolve) => setImmediate(resolve));
   }
   assert.deepEqual(names, ["🟢-designer", "🔴-designer"]);
+});
+
+test("authorized staff can close unpaid or paid incomplete orders, while customers cannot", () => {
+  const designer = {
+    user: { id: sample.designer! },
+    member: null,
+  } as Parameters<typeof assertCanClose>[0];
+  const customer = { user: { id: sample.owner }, member: null } as Parameters<
+    typeof assertCanClose
+  >[0];
+  for (const status of [
+    "claimed",
+    "payment",
+    "started",
+    "hold",
+    "completed",
+  ] as const) {
+    const order = { ...sample, status, payments: [{ ...payment }] };
+    assert.doesNotThrow(() => assertCanClose(designer, order));
+    assert.throws(() => assertCanClose(customer, order), /authorized staff/);
+  }
+  const unpaid = {
+    ...sample,
+    status: "payment" as const,
+    payments: [
+      { ...payment, state: "preparing" as const },
+      { ...payment, id: "second" },
+    ],
+  };
+  markOrderClosing(unpaid, sample.designer!, "Cancelled");
+  assert.ok(
+    unpaid.payments.every(
+      (p) => p.state === "retired" && orderShirtReserved(p),
+    ),
+  );
+  assert.equal((unpaid as ServiceOrder).closure?.reason, "Cancelled");
+  markOrderClosing(unpaid, sample.designer!, ""); // retry keeps original reason
+  assert.equal((unpaid as ServiceOrder).closure?.reason, "Cancelled");
+  const paid = {
+    ...payment,
+    transactionId: "verified",
+    state: "paid" as const,
+  };
+  assert.equal(
+    needsClosedPaymentReview(
+      { ...unpaid, closure: (unpaid as ServiceOrder).closure },
+      paid,
+    ),
+    true,
+  );
+  assert.equal(
+    needsClosedPaymentReview(
+      {
+        ...unpaid,
+        closure: (unpaid as ServiceOrder).closure,
+        completedAt: 1,
+        paidPaymentId: paid.id,
+      },
+      paid,
+    ),
+    false,
+  );
+});
+
+test("close controls remain available at each stage and a closing order disables every checkout button", () => {
+  function buttons(payload: { components: unknown[] }) {
+    const raw = JSON.parse(JSON.stringify(payload.components)) as {
+      components?: {
+        components?: {
+          custom_id?: string;
+          style?: number;
+          disabled?: boolean;
+        }[];
+      }[];
+    }[];
+    return raw
+      .flatMap((c) => c.components ?? [])
+      .flatMap((r) => r.components ?? []);
+  }
+  for (const panel of [
+    openingPayload(sample),
+    readyPayload(
+      { ...sample, status: "claimed" },
+      serviceConfig.designerRoles.Liveries,
+    ),
+    designerPayload({ ...sample, status: "payment" }),
+    completedPayload({ ...sample, status: "completed" }),
+  ]) {
+    const close = buttons(panel).find(
+      (b) => b.custom_id === `rd:order:close:${sample.id}`,
+    );
+    assert.ok(close);
+    assert.equal(close.disabled, false);
+  }
+  const closing: ServiceOrder = { ...sample, payments: [{ ...payment }] };
+  markOrderClosing(closing, sample.designer!, "Cancelled");
+  const controls = buttons(paymentPayload(closing, payment));
+  assert.equal(controls.length, 3);
+  assert.ok(controls.every((b) => b.disabled));
+});
+
+function closureFixture() {
+  const { order, store } = commandFixture();
+  order.payments = [
+    { ...payment, messageId: "payment-message", state: "preparing" },
+  ];
+  markOrderClosing(order, order.designer!, "Cancelled by customer");
+  const events: string[] = [];
+  const log = {
+    type: ChannelType.GuildText,
+    guildId: config.guildId,
+    guild: { roles: { everyone: {} } },
+    permissionsFor: () => ({ has: () => false }),
+    messages: { fetch: async () => [] },
+    send: async () => {
+      events.push("log");
+      return { id: "log-id" };
+    },
+  };
+  const thread = {
+    id: order.threadId,
+    parentId: order.channelId,
+    isThread: () => true,
+    locked: false,
+    archived: false,
+    setLocked: async () => undefined,
+    setArchived: async () => undefined,
+  };
+  const channel = {
+    id: order.channelId,
+    guild: { channels: { fetch: async () => thread } },
+    permissionOverwrites: { edit: async () => undefined },
+    messages: {
+      fetch: async () => ({
+        edit: async () => {
+          events.push("disable-payment");
+        },
+      }),
+    },
+    delete: async () => {
+      events.push("delete");
+    },
+  } as unknown as TextChannel;
+  const client = {
+    user: { id: "100000000000000050" },
+    channels: { fetch: async () => log },
+    users: {
+      fetch: async () => ({
+        send: async () => {
+          events.push("dm");
+        },
+      }),
+    },
+  } as unknown as Client;
+  const deps = {
+    save: async () => undefined,
+    transcript: async (
+      _ticket: { id: string },
+      _botId: string,
+      channelId: string,
+    ) => {
+      events.push(channelId === order.threadId ? "references" : "transcript");
+      return "https://www.cookie-api.com/transcripts/example";
+    },
+    checkLimit: async () => undefined,
+  };
+  return { order, store, events, channel, client, deps };
+}
+
+test("closure saves both transcripts, staff log and DM before deleting even with a pending Roblox reservation", async () => {
+  const { order, store, events, channel, client, deps } = closureFixture();
+  await finishOrderClosure(client, store, order, channel, deps);
+  assert.deepEqual(events, [
+    "disable-payment",
+    "transcript",
+    "references",
+    "log",
+    "dm",
+    "delete",
+  ]);
+  assert.equal(order.status, "closed");
+  assert.equal(order.closure?.dmSent, true);
+  assert.equal(order.payments[0]?.panelDisabled, true);
+  assert.ok(orderShirtReserved(order.payments[0]!));
+});
+
+test("failed transcript retains the ticket and reservation; retry sends the transcript and closes it", async () => {
+  const { order, store, events, channel, client, deps } = closureFixture();
+  await assert.rejects(
+    finishOrderClosure(client, store, order, channel, {
+      ...deps,
+      transcript: async () => {
+        throw new Error("HTTP 403");
+      },
+    }),
+    /HTTP 403/,
+  );
+  assert.ok(!events.includes("delete"));
+  assert.ok(order.status !== "closed" && order.closure);
+  assert.ok(orderShirtReserved(order.payments[0]!));
+  await finishOrderClosure(client, store, order, channel, deps);
+  assert.equal(order.status, "closed");
+  assert.equal(events.filter((e) => e === "delete").length, 1);
 });

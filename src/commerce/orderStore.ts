@@ -27,6 +27,7 @@ export type OrderPayment = {
   transactionId?: string;
   messageId?: string;
   panelDisabled?: boolean;
+  closureReviewMessageId?: string;
   state: "preparing" | "active" | "retired" | "paid" | "released";
 };
 export type ServiceOrder = Onboarding & {
@@ -80,7 +81,8 @@ const file = projectPath("data", "serviceOrders.json");
 export async function loadOrders(): Promise<OrderStore> {
   try {
     const raw = JSON.parse(await readFile(file, "utf8")) as OrderStore;
-    if (!raw.orders || !raw.statuses) throw new Error("Invalid service order data.");
+    if (!raw.orders || !raw.statuses)
+      throw new Error("Invalid service order data.");
     return raw;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
@@ -97,7 +99,9 @@ export async function loadOrders(): Promise<OrderStore> {
 }
 export async function saveOrders(store: OrderStore): Promise<void> {
   await mkdir(projectPath("data"), { recursive: true });
-  await writeFile(`${file}.tmp`, JSON.stringify(store, null, 2) + "\n", { mode: 0o600 });
+  await writeFile(`${file}.tmp`, JSON.stringify(store, null, 2) + "\n", {
+    mode: 0o600,
+  });
   await rename(`${file}.tmp`, file);
 }
 let queue: Promise<unknown> = Promise.resolve();
@@ -107,7 +111,8 @@ export function serialOrder<T>(fn: () => Promise<T>): Promise<T> {
   return next;
 }
 export function newOrderId(store: OrderStore): string {
-  if (Object.keys(store.orders).length >= 10000000) throw new Error("Order ID space exhausted.");
+  if (Object.keys(store.orders).length >= 10000000)
+    throw new Error("Order ID space exhausted.");
   let id: string;
   do {
     id = String(randomInt(10000000)).padStart(7, "0");
