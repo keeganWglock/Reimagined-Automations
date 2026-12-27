@@ -21,6 +21,7 @@ import {
   type ModalSubmitInteraction,
   type Message,
   type TextChannel,
+  type ThreadChannel,
 } from "discord.js";
 import { config } from "../core/config.js";
 import { projectPath } from "../core/state.js";
@@ -379,7 +380,7 @@ export function isSupportInteraction(interaction: { customId: string }): boolean
 
 // ── Transcript export ─────────────────────────────────────────────────────────
 /** Reject transcript requests beyond the external service limit. */
-async function checkTranscriptLimit(channel: TextChannel): Promise<void> {
+export async function checkTranscriptLimit(channel: TextChannel | ThreadChannel): Promise<void> {
   let before: string | undefined;
   for (let count = 0; count < 500;) {
     const page = await channel.messages.fetch({
@@ -405,7 +406,11 @@ async function checkTranscriptLimit(channel: TextChannel): Promise<void> {
  * COOKIE_API_USE_DIRECT_TOKEN. Never log headers, body, or response text.
  * Failure leaves the ticket channel intact so staff can retry.
  */
-async function createTranscript(ticket: Ticket, botId: string, channelId: string): Promise<string> {
+export async function createTranscript(
+  ticket: Pick<Ticket, "id" | "channelId">,
+  botId: string,
+  channelId: string,
+): Promise<string> {
   const key = process.env.COOKIE_API_KEY?.trim();
   if (!key) throw new Error("COOKIE_API_KEY is not configured; the ticket has not been deleted.");
   if (!/^\d{17,20}$/.test(channelId) || ticket.channelId !== channelId)

@@ -10,6 +10,8 @@ import path from "node:path";
 import { config } from "./core/config.js";
 import { projectPath } from "./core/state.js";
 import { inspectPaymentShirts } from "./commerce/packages.js";
+import { reservedOrderShirtIds, loadOrders } from "./commerce/orderStore.js";
+import { freeRotationShirts } from "./commerce/paymentPool.js";
 
 const templateNames = [
   "packageRequestMessage.json",
@@ -103,11 +105,25 @@ else {
     true,
     `${Object.keys(store?.packages ?? {}).length} listings, ${Object.keys(orders).length} orders`,
   );
-  report(
-    "payment shirts",
-    pool.availableUrls.length > 0,
-    `${pool.availableUrls.length}/${config.packages.paymentShirtUrls.length} available; ${pool.active} active, ${pool.retired} retired, ${pool.unclosed} unclosed`,
-  );
+  try {
+    const reserved = await reservedOrderShirtIds();
+    const available = freeRotationShirts(pool.availableUrls, reserved);
+    report(
+      "payment shirts",
+      available.length > 0,
+      `${available.length}/${config.packages.paymentShirtUrls.length} available across packages and orders; ${pool.active} package active, ${pool.retired} package retired, ${pool.unclosed} package unclosed, ${reserved.size} order reserved`,
+    );
+    const serviceOrders = await loadOrders();
+    report(
+      "service orders",
+      true,
+      `${Object.keys(serviceOrders.orders).length} records; ${Object.entries(serviceOrders.statuses)
+        .map(([name, status]) => `${name}: ${status}`)
+        .join(", ")}`,
+    );
+  } catch {
+    report("payment shirts", false, "service order store unreadable; checkout must stay reserved");
+  }
 }
 
 const tickets = jsonFile(projectPath("data", "supportTickets.json"));

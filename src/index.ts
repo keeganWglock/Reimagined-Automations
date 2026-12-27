@@ -69,6 +69,16 @@ import {
   startPackageMaintenance,
 } from "./commerce/packages.js";
 
+import {
+  handleOrderInteraction,
+  handleOrderMessage,
+  isOrderInteraction,
+  orderCommands,
+  refreshServices,
+  startOrderMaintenance,
+  syncStatusIcons,
+} from "./commerce/orders.js";
+
 const token = process.env.DISCORD_TOKEN?.trim() || process.env.BOT_TOKEN?.trim();
 
 if (!token) {
@@ -153,7 +163,7 @@ client.once(Events.ClientReady, async (readyClient) => {
     ],
   });
   console.log(
-    `Logged in as ${readyClient.user.tag} (${readyClient.user.id}) | RD support tickets v8 | PID ${process.pid}`,
+    `Logged in as ${readyClient.user.tag} (${readyClient.user.id}) | RD services and orders v11 | PID ${process.pid}`,
   );
 
   console.log(`Configured guild: ${config.guildId}`);
@@ -186,6 +196,11 @@ client.once(Events.ClientReady, async (readyClient) => {
     await updateState((current) => ({ ...current, emojis }));
   });
 
+  await startupTask("Service status emojis", async () => {
+    const guild = await readyClient.guilds.fetch(config.guildId);
+    await syncStatusIcons(guild);
+  });
+  await startupTask("Services panel", () => refreshServices(readyClient));
   await startupTask("Welcome channel", async () => {
     const guild = await readyClient.guilds.fetch(config.guildId);
     await checkWelcomeChannel(guild);
@@ -230,12 +245,16 @@ client.once(Events.ClientReady, async (readyClient) => {
   });
 
   await startupTask("Command registration", async () => {
-    await registerEmbedCommands(token, readyClient.application.id, utilityCommands);
-    console.log("Registered /embed, /tax, /funds and /credit");
+    await registerEmbedCommands(token, readyClient.application.id, [
+      ...utilityCommands,
+      ...orderCommands,
+    ]);
+    console.log("Registered /embed, /tax, /funds, /credit and /servicestatus");
   });
 
   await startupTask("Package log channel", () => checkPackageLogChannel(readyClient));
   startPackageMaintenance(readyClient);
+  startOrderMaintenance(readyClient);
 
   if (process.env.DOCK_API_KEY && process.env.DOCK_PID) {
     await startupTask("Dock key check", async () => {
@@ -265,6 +284,7 @@ client.on(Events.MessageCreate, (message) => {
     );
   }
   void (async () => {
+    if (await handleOrderMessage(message)) return;
     if (!(await handleSupportPrefix(message))) await handlePrefixCommand(message, emojis);
   })().catch(async (error) => {
     console.error("Prefix command:", formatError(error));
@@ -313,6 +333,10 @@ client.on(Events.InteractionCreate, async (interaction) => {
     }
     if (isEmbedInteraction(interaction)) {
       await handleEmbedInteraction(interaction);
+      return;
+    }
+    if (isOrderInteraction(interaction)) {
+      await handleOrderInteraction(interaction);
       return;
     }
     if (isPackageInteraction(interaction)) {

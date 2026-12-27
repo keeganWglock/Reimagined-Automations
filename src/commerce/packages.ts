@@ -58,6 +58,8 @@ import {
 import { projectPath } from "../core/state.js";
 import { debugEvent, errorCode } from "../core/debug.js";
 import { ephemeralContainerEdit } from "../core/ui.js";
+import { reservedOrderShirtIds, usedOrderTransactionIds } from "./orderStore.js";
+import { freeRotationShirts, withShirtReservation } from "./paymentPool.js";
 
 type PackageField = keyof typeof config.packages.listingChannels;
 type PackageStatus = "pending" | "approved" | "denied" | "sold";
@@ -1109,194 +1111,210 @@ async function showRobloxPayment(
     return ephemeralMessage(interaction, "Confirm your Roblox account before checkout.");
   }
 
+  const recipientId = session.recipientId;
   await interaction.deferUpdate();
   let phase = "dock_link";
   try {
-    const robloxId = await linkedRobloxId(interaction.user.id);
-    if (robloxId !== session.confirmedRobloxId) {
-      throw new Error(
-        "Your Dock-linked Roblox account changed. Click Purchase again and confirm the new account.",
-      );
-    }
+    await withShirtReservation(async () => {
+      const robloxId = await linkedRobloxId(interaction.user.id);
+      if (robloxId !== session.confirmedRobloxId) {
+        throw new Error(
+          "Your Dock-linked Roblox account changed. Click Purchase again and confirm the new account.",
+        );
+      }
 
-    phase = "load_orders";
-    const store = await loadStore();
-    debugEvent("package", "checkout_loaded", {
-      interactionId: interaction.id,
-      userId: interaction.user.id,
-      packageId: record.id,
-      orderId: session.orderId,
-      count: Object.keys(store.orders).length,
-      phase: chooseAnother ? "switch_shirt" : "initial_shirt",
-    });
-    const existing = session.orderId ? store.orders[session.orderId] : undefined;
-    phase = "check_reservations";
-    const otherOrders = Object.values(store.orders).filter((order) => order.id !== existing?.id);
-    if (
-      record.saleType === "singular" &&
-      otherOrders.some(
-        (order) =>
-          order.packageId === record.id &&
-          (activeOrder(order) ||
-            (order.status === "retired" && order.buyerId !== interaction.user.id)),
-      )
-    ) {
-      throw new Error("This package is reserved by another buyer.");
-    }
-    if (otherOrders.some((order) => order.buyerId === interaction.user.id && activeOrder(order))) {
-      throw new Error("You already have an active payment. Finish it before starting another.");
-    }
-
-    let order = existing;
-    if (existing && ["paid", "sending", "delivered"].includes(existing.status))
-      throw new Error("This payment has already been processed.");
-    if (
-      existing?.status === "awaiting-payment" &&
-      (Date.parse(existing.expiresAt ?? "") <= Date.now() || existing.shirtClosed)
-    )
-      throw new Error(
-        "This payment has expired. If you paid, press I've Paid or open a support ticket. Unpaid reservations are reconciled automatically.",
-      );
-    if (existing?.status === "preparing") {
-      // A failed cookie request leaves this reservation intact; retry the same shirt after recovery.
-      if (!existing.assetId)
-        throw new Error("This checkout is missing its payment shirt. Contact management.");
-      phase = "retry_price";
-      await updateShirtPrice(existing.assetId, existing.amount);
-      existing.status = "awaiting-payment";
-      existing.expiresAt = new Date(Date.now() + 3600000).toISOString();
-      existing.shirtClosed = false;
-      existing.closedAt = undefined;
-      await updateStore((current) => {
-        current.orders[existing.id] = existing;
-        return current;
-      });
-    }
-    if (!existing || chooseAnother || !activeOrder(existing)) {
-      phase = "select_shirt";
-      const pool = inspectPaymentShirts(store.orders, existing?.assetId);
-      const choices = pool.availableUrls;
-      debugEvent("package", "shirt_pool_checked", {
+      phase = "load_orders";
+      const store = await loadStore();
+      debugEvent("package", "checkout_loaded", {
         interactionId: interaction.id,
+        userId: interaction.user.id,
         packageId: record.id,
-        available: choices.length,
-        reserved: pool.active + pool.retired + pool.unclosed,
-        activeReservations: pool.active,
-        retiredReservations: pool.retired,
-        unclosedReservations: pool.unclosed,
-        invalidShirts: pool.invalid,
-        excludedShirts: pool.excluded,
+        orderId: session.orderId,
         count: Object.keys(store.orders).length,
+        phase: chooseAnother ? "switch_shirt" : "initial_shirt",
       });
-      if (!choices.length)
-        throw new Error("No payment shirts are available. Try again later or contact management.");
-      const url = choices[randomInt(choices.length)];
-      if (!url) throw new Error("Could not select a payment shirt. Please try again.");
-      const assetId = shirtId(url);
-      if (!assetId) throw new Error("The selected payment shirt URL is invalid.");
-      const amount = chargedPrice(record.price);
-      if (existing?.status === "awaiting-payment") {
-        phase = "retire_previous";
-        await retireShirt(existing);
-        const sale = await checkOrderSale(existing, store);
-        if (sale) {
-          existing.status = "paid";
-          existing.transactionId = sale;
-          await updateStore((current) => {
-            current.orders[existing.id] = existing;
-            return current;
-          });
-          throw new Error(
-            "A payment was found on your previous shirt. Press I've Paid to receive your package.",
-          );
-        }
-        existing.status = "retired";
+      const existing = session.orderId ? store.orders[session.orderId] : undefined;
+      phase = "check_reservations";
+      const otherOrders = Object.values(store.orders).filter((order) => order.id !== existing?.id);
+      if (
+        record.saleType === "singular" &&
+        otherOrders.some(
+          (order) =>
+            order.packageId === record.id &&
+            (activeOrder(order) ||
+              (order.status === "retired" && order.buyerId !== interaction.user.id)),
+        )
+      ) {
+        throw new Error("This package is reserved by another buyer.");
+      }
+      if (
+        otherOrders.some((order) => order.buyerId === interaction.user.id && activeOrder(order))
+      ) {
+        throw new Error("You already have an active payment. Finish it before starting another.");
+      }
+
+      let order = existing;
+      if (existing && ["paid", "sending", "delivered"].includes(existing.status))
+        throw new Error("This payment has already been processed.");
+      if (
+        existing?.status === "awaiting-payment" &&
+        (Date.parse(existing.expiresAt ?? "") <= Date.now() || existing.shirtClosed)
+      )
+        throw new Error(
+          "This payment has expired. If you paid, press I've Paid or open a support ticket. Unpaid reservations are reconciled automatically.",
+        );
+      if (existing?.status === "preparing") {
+        // A failed cookie request leaves this reservation intact; retry the same shirt after recovery.
+        if (!existing.assetId)
+          throw new Error("This checkout is missing its payment shirt. Contact management.");
+        phase = "retry_price";
+        await updateShirtPrice(existing.assetId, existing.amount);
+        existing.status = "awaiting-payment";
+        existing.expiresAt = new Date(Date.now() + 3600000).toISOString();
+        existing.shirtClosed = false;
+        existing.closedAt = undefined;
         await updateStore((current) => {
           current.orders[existing.id] = existing;
           return current;
         });
       }
-      const now = new Date();
-      order = {
-        checkoutKey: session.key,
-        id: randomBytes(12).toString("hex"),
-        packageId: record.id,
-        buyerId: interaction.user.id,
-        recipientId: session.recipientId,
-        gift: session.kind === "gift",
-        payment: "roblox",
-        status: "preparing",
-        amount,
-        assetId,
-        robloxId,
-        shirtUrl: url,
-        createdAt: now.toISOString(),
-        expiresAt: new Date(now.getTime() + 3600000).toISOString(),
-      };
-      debugEvent("package", "shirt_reserved", {
-        interactionId: interaction.id,
-        packageId: record.id,
-        orderId: order.id,
-        assetId,
-        status: order.status,
-      });
-      const next = order;
-      phase = "save_reservation";
-      await updateStore((current) => {
-        current.orders[next.id] = next;
-        return current;
-      });
-      session.orderId = order.id;
-      phase = "update_price";
-      try {
-        await updateShirtPrice(assetId, amount);
-        order.status = "awaiting-payment";
+      if (!existing || chooseAnother || !activeOrder(existing)) {
+        phase = "select_shirt";
+        const pool = inspectPaymentShirts(store.orders, existing?.assetId);
+        const orderReserved = await reservedOrderShirtIds();
+        const choices = freeRotationShirts(pool.availableUrls, orderReserved);
+        debugEvent("package", "shirt_pool_checked", {
+          interactionId: interaction.id,
+          packageId: record.id,
+          available: choices.length,
+          reserved:
+            pool.active +
+            pool.retired +
+            pool.unclosed +
+            (pool.availableUrls.length - choices.length),
+          activeReservations: pool.active,
+          retiredReservations: pool.retired,
+          unclosedReservations: pool.unclosed,
+          invalidShirts: pool.invalid,
+          excludedShirts: pool.excluded,
+          count: Object.keys(store.orders).length,
+        });
+        if (!choices.length)
+          throw new Error(
+            "No payment shirts are available. Try again later or contact management.",
+          );
+        const url = choices[randomInt(choices.length)];
+        if (!url) throw new Error("Could not select a payment shirt. Please try again.");
+        const assetId = shirtId(url);
+        if (!assetId) throw new Error("The selected payment shirt URL is invalid.");
+        const amount = chargedPrice(record.price);
+        if (existing?.status === "awaiting-payment") {
+          phase = "retire_previous";
+          await retireShirt(existing);
+          const sale = await checkOrderSale(existing, store);
+          if (sale) {
+            existing.status = "paid";
+            existing.transactionId = sale;
+            await updateStore((current) => {
+              current.orders[existing.id] = existing;
+              return current;
+            });
+            throw new Error(
+              "A payment was found on your previous shirt. Press I've Paid to receive your package.",
+            );
+          }
+          existing.status = "retired";
+          await updateStore((current) => {
+            current.orders[existing.id] = existing;
+            return current;
+          });
+        }
+        const now = new Date();
+        order = {
+          checkoutKey: session.key,
+          id: randomBytes(12).toString("hex"),
+          packageId: record.id,
+          buyerId: interaction.user.id,
+          recipientId,
+          gift: session.kind === "gift",
+          payment: "roblox",
+          status: "preparing",
+          amount,
+          assetId,
+          robloxId,
+          shirtUrl: url,
+          createdAt: now.toISOString(),
+          expiresAt: new Date(now.getTime() + 3600000).toISOString(),
+        };
+        debugEvent("package", "shirt_reserved", {
+          interactionId: interaction.id,
+          packageId: record.id,
+          orderId: order.id,
+          assetId,
+          status: order.status,
+        });
+        const next = order;
+        phase = "save_reservation";
         await updateStore((current) => {
           current.orders[next.id] = next;
           return current;
         });
-        debugEvent("package", "shirt_priced", { orderId: order.id, assetId, status: order.status });
-      } catch (error) {
-        console.warn(
-          `Package checkout ${checkoutFailureCode(error)} at ${phase}: ${order.id} (error ${errorCode(error)})`,
-        );
-        throw error;
+        session.orderId = order.id;
+        phase = "update_price";
+        try {
+          await updateShirtPrice(assetId, amount);
+          order.status = "awaiting-payment";
+          await updateStore((current) => {
+            current.orders[next.id] = next;
+            return current;
+          });
+          debugEvent("package", "shirt_priced", {
+            orderId: order.id,
+            assetId,
+            status: order.status,
+          });
+        } catch (error) {
+          console.warn(
+            `Package checkout ${checkoutFailureCode(error)} at ${phase}: ${order.id} (error ${errorCode(error)})`,
+          );
+          throw error;
+        }
       }
-    }
-    phase = "show_payment";
-    if (!order?.shirtUrl) throw new Error("Payment shirt is missing.");
-    const container = new ContainerBuilder()
-      .clearAccentColor()
-      .addTextDisplayComponents(
-        new TextDisplayBuilder().setContent(
-          `## Payment Required\nPayment is required for **${record.title}**. Please pay via the button below. This payment will expire <t:${Math.floor(Date.parse(order.expiresAt!) / 1000)}:R>.\n\n-# Charged price: ${order.amount} R$ (includes Roblox TAX fees)`,
-        ),
-      )
-      .addActionRowComponents(
-        new ActionRowBuilder<ButtonBuilder>().addComponents(
-          new ButtonBuilder()
-            .setLabel("Purchase")
-            .setStyle(ButtonStyle.Link)
-            .setURL(order.shirtUrl),
-          new ButtonBuilder()
-            .setCustomId(`pkg:paid:${session.key}`)
-            .setLabel("I've Paid")
-            .setStyle(ButtonStyle.Success),
-        ),
-      )
-      .addActionRowComponents(
-        new ActionRowBuilder<ButtonBuilder>().addComponents(
-          new ButtonBuilder()
-            .setCustomId(`pkg:shirt-new:${session.key}`)
-            .setLabel("Already Own This? Get a Different One")
-            .setStyle(ButtonStyle.Secondary),
-          new ButtonBuilder()
-            .setCustomId(`pkg:back:${session.key}`)
-            .setLabel("Go Back")
-            .setStyle(ButtonStyle.Secondary),
-        ),
-      );
-    await interaction.editReply({ components: [container] });
+      phase = "show_payment";
+      if (!order?.shirtUrl) throw new Error("Payment shirt is missing.");
+      const container = new ContainerBuilder()
+        .clearAccentColor()
+        .addTextDisplayComponents(
+          new TextDisplayBuilder().setContent(
+            `## Payment Required\nPayment is required for **${record.title}**. Please pay via the button below. This payment will expire <t:${Math.floor(Date.parse(order.expiresAt!) / 1000)}:R>.\n\n-# Charged price: ${order.amount} R$ (includes Roblox TAX fees)`,
+          ),
+        )
+        .addActionRowComponents(
+          new ActionRowBuilder<ButtonBuilder>().addComponents(
+            new ButtonBuilder()
+              .setLabel("Purchase")
+              .setStyle(ButtonStyle.Link)
+              .setURL(order.shirtUrl),
+            new ButtonBuilder()
+              .setCustomId(`pkg:paid:${session.key}`)
+              .setLabel("I've Paid")
+              .setStyle(ButtonStyle.Success),
+          ),
+        )
+        .addActionRowComponents(
+          new ActionRowBuilder<ButtonBuilder>().addComponents(
+            new ButtonBuilder()
+              .setCustomId(`pkg:shirt-new:${session.key}`)
+              .setLabel("Already Own This? Get a Different One")
+              .setStyle(ButtonStyle.Secondary),
+            new ButtonBuilder()
+              .setCustomId(`pkg:back:${session.key}`)
+              .setLabel("Go Back")
+              .setStyle(ButtonStyle.Secondary),
+          ),
+        );
+      await interaction.editReply({ components: [container] });
+    });
   } catch (error) {
     debugEvent("package", "checkout_failed", {
       interactionId: interaction.id,
@@ -2422,11 +2440,12 @@ async function checkOrderSale(
     amount: order.amount,
     start: order.createdAt,
     end: order.closedAt ?? order.expiresAt,
-    used: new Set(
-      Object.values(store.orders).flatMap((item) =>
+    used: new Set([
+      ...Object.values(store.orders).flatMap((item) =>
         item.transactionId ? [item.transactionId] : [],
       ),
-    ),
+      ...(await usedOrderTransactionIds()),
+    ]),
   });
 }
 

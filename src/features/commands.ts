@@ -36,7 +36,9 @@ function creditCommand(name: string) {
         .setName("view")
         .setDescription("View your or another member's credits.")
         .addUserOption((option) =>
-          option.setName("user").setDescription("Member to view (authorized role only)."),
+          option
+            .setName("user")
+            .setDescription("Member to view (authorized role only)."),
         ),
     )
     .addSubcommand((command) =>
@@ -44,7 +46,10 @@ function creditCommand(name: string) {
         .setName("add")
         .setDescription("Add credits to a member.")
         .addUserOption((option) =>
-          option.setName("user").setDescription("Member receiving credits.").setRequired(true),
+          option
+            .setName("user")
+            .setDescription("Member receiving credits.")
+            .setRequired(true),
         )
         .addIntegerOption((option) =>
           option
@@ -60,7 +65,10 @@ function creditCommand(name: string) {
         .setName("remove")
         .setDescription("Remove credits from a member.")
         .addUserOption((option) =>
-          option.setName("user").setDescription("Member losing credits.").setRequired(true),
+          option
+            .setName("user")
+            .setDescription("Member losing credits.")
+            .setRequired(true),
         )
         .addIntegerOption((option) =>
           option
@@ -76,7 +84,10 @@ function creditCommand(name: string) {
         .setName("history")
         .setDescription("View a member's credit history.")
         .addUserOption((option) =>
-          option.setName("user").setDescription("Member whose history to view.").setRequired(true),
+          option
+            .setName("user")
+            .setDescription("Member whose history to view.")
+            .setRequired(true),
         ),
     )
     .toJSON();
@@ -104,8 +115,12 @@ export const utilityCommands = [
 ];
 
 /** Check whether a slash command belongs to the funds and credits commands. */
-export function isUtilityCommand(interaction: ChatInputCommandInteraction): boolean {
-  return utilityCommands.some((command) => command.name === interaction.commandName);
+export function isUtilityCommand(
+  interaction: ChatInputCommandInteraction,
+): boolean {
+  return utilityCommands.some(
+    (command) => command.name === interaction.commandName,
+  );
 }
 
 /** Show a Roblox amount after the configured purchase tax calculation. */
@@ -156,7 +171,10 @@ export function creditBalancePayload(
 
 /** Fetch the Roblox group balance for the funds response. */
 async function fundsNotice() {
-  return { title: "Group Funds", body: `**Available Funds:** ${money(await getGroupFunds())}` };
+  return {
+    title: "Group Funds",
+    body: `**Available Funds:** ${money(await getGroupFunds())}`,
+  };
 }
 
 /** Execute a funds or credits slash command after permission checks. */
@@ -166,9 +184,13 @@ export async function handleUtilityCommand(
 ): Promise<void> {
   if (!interaction.inGuild() || interaction.guildId !== config.guildId) return;
   const roles = interaction.member?.roles;
-  const roleIds = Array.isArray(roles) ? roles : roles?.cache.map((role) => role.id);
+  const roleIds = Array.isArray(roles)
+    ? roles
+    : roles?.cache.map((role) => role.id);
   if (interaction.commandName === "tax") {
-    await interaction.reply(publicNotice(taxNotice(interaction.options.getInteger("input", true))));
+    await interaction.reply(
+      publicNotice(taxNotice(interaction.options.getInteger("input", true))),
+    );
     return;
   }
   if (interaction.commandName === "funds") {
@@ -207,7 +229,10 @@ export async function handleUtilityCommand(
         : action === "history"
           ? config.commands.creditHistoryRole
           : config.commands.creditViewOthersRole;
-  if ((action !== "view" || target.id !== interaction.user.id) && !hasRole(roleIds, requiredRole)) {
+  if (
+    (action !== "view" || target.id !== interaction.user.id) &&
+    !hasRole(roleIds, requiredRole)
+  ) {
     await interaction.reply(
       ephemeralContainerReply({
         title: "Credits",
@@ -266,19 +291,25 @@ export async function handleUtilityCommand(
     );
     const files = entries.length
       ? [
-          new AttachmentBuilder(Buffer.from(entries.sort().reverse().join("\n")), {
-            name: `credit-history-${target.id}.txt`,
-          }),
+          new AttachmentBuilder(
+            Buffer.from(entries.sort().reverse().join("\n")),
+            {
+              name: `credit-history-${target.id}.txt`,
+            },
+          ),
         ]
       : [];
     const payload = publicNotice({
       title: "Credit History",
       body: `**User:** <@${target.id}>\n**Available Credits:** ${money(account.balance)}\n**Past Credits:** ${money(account.past)}\n${entries.length ? `${entries.length} recorded transactions. Full history attached.` : "No recorded transactions."}`,
-      footer: "Adjustments made before history tracking was installed may not be available.",
+      footer:
+        "Adjustments made before history tracking was installed may not be available.",
     });
     if (files.length)
       payload.components[0]?.addFileComponents(
-        new FileBuilder().setURL(`attachment://credit-history-${target.id}.txt`),
+        new FileBuilder().setURL(
+          `attachment://credit-history-${target.id}.txt`,
+        ),
       );
     await interaction.editReply({ ...payload, files });
     return;
@@ -289,7 +320,10 @@ export async function handleUtilityCommand(
 }
 
 /** Execute a supported message-prefix command. */
-export async function handlePrefixCommand(message: Message, emojis: EmojiMap): Promise<void> {
+export async function handlePrefixCommand(
+  message: Message,
+  emojis: EmojiMap,
+): Promise<void> {
   if (
     message.author.bot ||
     message.guildId !== config.guildId ||
@@ -303,31 +337,14 @@ export async function handlePrefixCommand(message: Message, emojis: EmojiMap): P
     case "-mc": {
       const members = emojiMention(emojis.personnel) || "👥";
       const boosters = emojiMention(emojis.booster) || "💎";
-      // Count unique people boosting, rather than the number of boost subscriptions.
+      // Discord reports the total number of boost subscriptions, not unique boosters.
       const guild = message.guild;
-      // Do not block the response on a full member chunk request. The guild's
-      // boost subscription count is a fallback when the member cache is incomplete.
-      const all = guild.members.cache;
-      const complete = all.size >= guild.memberCount;
-      const count = complete
-        ? number(all.filter((member) => member.premiumSinceTimestamp !== null).size)
-        : number(guild.premiumSubscriptionCount ?? 0);
-      const boostLabel = complete ? "Boosters" : "Boosts";
-      const posted = await message.channel.send(
+      const boostCount = guild.premiumSubscriptionCount;
+      await message.channel.send(
         publicNotice({
-          body: `${members} **Members:** ${number(guild.memberCount)}\n${boosters} **${boostLabel}:** ${count}`,
+          body: `${members} **Members:** ${number(guild.memberCount)}\n${boosters} **Boosts:** ${boostCount == null ? "Unavailable" : number(boostCount)}`,
         }),
       );
-      if (!complete) {
-        const fetched = await guild.members.fetch({ time: 10000 }).catch(() => null);
-        if (fetched && fetched.size >= guild.memberCount) {
-          await posted.edit(
-            publicNotice({
-              body: `${members} **Members:** ${number(guild.memberCount)}\n${boosters} **Boosters:** ${number(fetched.filter((member) => member.premiumSinceTimestamp !== null).size)}`,
-            }),
-          );
-        }
-      }
       break;
     }
     case "-tax": {
