@@ -50,7 +50,9 @@ class RobloxRequestError extends Error {
     readonly apiCode?: number,
   ) {
     super(
-      `Roblox request failed (HTTP ${status}, ${phase}${apiCode === undefined ? "" : `, API code ${apiCode}`}).`,
+      status === 429
+        ? "RateLimited, too many requests, try again in 5 minutes. Thank you for your patience and cooperation."
+        : `Roblox request failed (HTTP ${status}, ${phase}${apiCode === undefined ? "" : `, API code ${apiCode}`}).`,
     );
   }
 }

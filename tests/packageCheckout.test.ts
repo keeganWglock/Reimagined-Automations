@@ -4,6 +4,7 @@ import { config } from "../src/core/config.ts";
 import {
   chargedPrice,
   dockLinkedRobloxId,
+  findSale,
   isPaymentGroupShirt,
   minimumPackagePrice,
   shirtId,
@@ -198,6 +199,52 @@ test("published rotation shirt uses collectible pricing and off-sale endpoints",
     await closeShirt(assetId);
     assert.equal(forSale, false);
     assert.deepEqual(changes[1], { ...changes[0], saleStatus: 1 });
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (previousCookie === undefined) delete process.env.ROBLOX_COOKIE;
+    else process.env.ROBLOX_COOKIE = previousCookie;
+  }
+});
+
+test("Roblox HTTP 429 shows a friendly retry message without hiding other API errors", async () => {
+  const originalFetch = globalThis.fetch;
+  const previousCookie = process.env.ROBLOX_COOKIE;
+  process.env.ROBLOX_COOKIE = "test-cookie-not-a-real-credential";
+  const options = {
+    assetId: "104790777799466",
+    robloxId: "123",
+    amount: 358,
+    start: "2026-12-26T00:00:00Z",
+    end: "2026-12-27T00:00:00Z",
+    used: new Set<string>(),
+  };
+  let status = 429;
+  let code = 0;
+  try {
+    globalThis.fetch = async (input) => {
+      assert.match(String(input), /\/transactions\?/);
+      return Response.json({ errors: [{ code }] }, { status });
+    };
+    const expected =
+      "RateLimited, too many requests, try again in 5 minutes. Thank you for your patience and cooperation.";
+    await assert.rejects(findSale(options), {
+      message: expected,
+      status: 429,
+      apiCode: 0,
+    });
+    code = 99;
+    await assert.rejects(findSale(options), {
+      message: expected,
+      status: 429,
+      apiCode: 99,
+    });
+    status = 400;
+    code = 0;
+    await assert.rejects(findSale(options), {
+      message: "Roblox request failed (HTTP 400, group_sales, API code 0).",
+      status: 400,
+      apiCode: 0,
+    });
   } finally {
     globalThis.fetch = originalFetch;
     if (previousCookie === undefined) delete process.env.ROBLOX_COOKIE;

@@ -1035,6 +1035,7 @@ function checkoutFailureCode(error: unknown): string {
   const message = error instanceof Error ? error.message : "";
   if (message.startsWith("No payment shirts")) return "SHIRT_POOL_EMPTY";
   if (message.includes("Roblox cookie") || message.includes("cookie")) return "ROBLOX_COOKIE";
+  if (message.startsWith("RateLimited,")) return "ROBLOX_RATE_LIMIT";
   if (message.includes("Roblox request failed")) return "ROBLOX_HTTP";
   if (message.includes("shirt price") || message.includes("payment shirt")) return "SHIRT_UPDATE";
   if (message.includes("Dock") || message.includes("linked Roblox")) return "DOCK_ACCOUNT";
