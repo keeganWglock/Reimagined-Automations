@@ -26,6 +26,7 @@ import {
 } from "discord.js";
 import { config } from "../core/config.js";
 import { projectPath } from "../core/state.js";
+import { errorCode } from "../core/debug.js";
 import { ephemeralContainerReply, ephemeralContainerEdit } from "../core/ui.js";
 import {
   serviceConfig,
@@ -310,6 +311,36 @@ function channelName(order: ServiceOrder) {
     ? `${marker}-${slug(order.designerName || "designer")}`
     : `${marker}-${slug(order.products).slice(0, 45)}-${slug(order.ownerName).slice(0, 35)}`;
 }
+// Discord can rate-limit channel renames for minutes. Names are cosmetic;
+// keep the latest desired name and never hold the checkout queue on a rename.
+const pendingNames = new Map<string, string>();
+export function queueOrderRename(channel: TextChannel, order: ServiceOrder): void {
+  const desired = channelName(order);
+  if (pendingNames.has(channel.id)) {
+    pendingNames.set(channel.id, desired);
+    return;
+  }
+  if (channel.name === desired) return;
+  pendingNames.set(channel.id, desired);
+  void (async () => {
+    let target = desired;
+    let applied = channel.name;
+    while (true) {
+      try {
+        if (applied !== target) {
+          await channel.setName(target);
+          applied = target;
+        }
+      } catch (error) {
+        console.warn(`Order rename ${channel.id}: ${errorCode(error)}`);
+      }
+      const latest = pendingNames.get(channel.id);
+      if (!latest || latest === target) break;
+      target = latest;
+    }
+    pendingNames.delete(channel.id);
+  })();
+}
 async function orderChannel(client: Client, order: ServiceOrder): Promise<TextChannel> {
   if (!order.channelId) throw new Error("Order channel missing.");
   const channel = await client.channels.fetch(order.channelId);
@@ -521,7 +552,7 @@ async function claim(
   order.designerName = i.user.username;
   order.status = "claimed";
   await saveOrders(store);
-  await channel.setName(channelName(order)).catch((e) => console.warn("Order rename:", e));
+  queueOrderRename(channel, order);
   if (order.readyMessageId)
     await channel.messages
       .edit(order.readyMessageId, {
@@ -589,7 +620,7 @@ async function completeOrder(
     order.completedAt = Date.now();
     await saveOrders(store);
   }
-  await channel.setName(channelName(order)).catch(console.warn);
+  queueOrderRename(channel, order);
   await updateDesignerPanel(channel, order).catch(console.warn);
   if (!order.completedMessageId) {
     order.completedMessageId = (await channel.send(completedPayload(order))).id;
@@ -633,7 +664,11 @@ async function closeOrder(
   if (!order.closure) {
     if (!reason?.trim() || reason.trim().length > 500)
       throw new Error("Enter a closure reason of 1–500 characters.");
-    order.closure = { closer: i.user.id, reason: reason.trim(), closedAt: Date.now() };
+    order.closure = {
+      closer: i.user.id,
+      reason: reason.trim(),
+      closedAt: Date.now(),
+    };
     await saveOrders(store);
   }
   const closure = order.closure;
@@ -948,7 +983,9 @@ export async function handleOrderInteraction(i: Interaction): Promise<void> {
         : roles.cache.has(config.roles.executive));
     if (!executive) {
       await i.reply(
-        ephemeralContainerReply({ body: "Only Executives can change service statuses." }),
+        ephemeralContainerReply({
+          body: "Only Executives can change service statuses.",
+        }),
       );
       return;
     }
@@ -1170,7 +1207,7 @@ export async function handleOrderInteraction(i: Interaction): Promise<void> {
               throw new Error("Invalid order status change.");
             order.status = value as "started" | "hold" | "payment";
             await saveOrders(store);
-            await channel.setName(channelName(order)).catch(console.warn);
+            queueOrderRename(channel, order);
             await updateDesignerPanel(channel, order);
             response =
               value === "payment"
@@ -1190,24 +1227,31 @@ export async function handleOrderInteraction(i: Interaction): Promise<void> {
     }
   });
 }
-export async function handleOrderMessage(message: Message): Promise<boolean> {
+// Avoid silently queuing repeated payment commands while a request is running.
+const runningOrderCommands = new Set<string>();
+export async function handleOrderMessage(
+  message: Message,
+  readOrders: typeof loadOrders = loadOrders,
+): Promise<boolean> {
   if (message.author.bot || message.guildId !== config.guildId) return false;
-  const command = /^-(pr|completed)(?:\s+(.+))?$/i.exec(message.content.trim());
+  const command = /^-(pr|completed)(?:\s+([\s\S]+))?$/i.exec(message.content.trim());
   const image = message.attachments.some(
     (a) =>
       a.contentType?.startsWith("image/") || /\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(a.name ?? ""),
   );
   if (!command && !image) return false;
-  return serialOrder(async () => {
-    const store = await loadOrders();
-    const reference = Object.values(store.orders).find(
-      (o) =>
-        o.threadId === message.channelId &&
-        o.owner === message.author.id &&
-        o.status === "onboarding" &&
-        !o.closure,
-    );
-    if (image && reference) {
+  // Image processing remains serialized with other order writes.
+  if (!command) {
+    return serialOrder(async () => {
+      const store = await readOrders();
+      const reference = Object.values(store.orders).find(
+        (o) =>
+          o.threadId === message.channelId &&
+          o.owner === message.author.id &&
+          o.status === "onboarding" &&
+          !o.closure,
+      );
+      if (!reference) return false;
       if (!reference.referenceReceived) {
         reference.referenceReceived = true;
         await saveOrders(store);
@@ -1217,40 +1261,102 @@ export async function handleOrderMessage(message: Message): Promise<boolean> {
         await advanceOnboarding(channel, store, reference);
       }
       return true;
-    }
-    if (!command) return false;
-    const order = Object.values(store.orders).find(
-      (o) => o.channelId === message.channelId && o.status !== "closed",
-    );
-    if (!order) return false;
-    const channel = await orderChannel(message.client, order);
-    try {
-      if (order.closure) throw new Error("This order is closing. Retry Close if needed.");
-      if (order.designer !== message.author.id)
-        throw new Error("Only the assigned designer can use this command.");
-      if (command[1]?.toLowerCase() === "completed") {
-        await completeOrder(message.client, store, order, channel);
-      } else {
-        const amount = (command[2] ?? "").trim();
-        if (
-          !/^\d+$/.test(amount) ||
-          Number(amount) < minimumPackagePrice ||
-          Number(amount) > 100000000
-        )
-          throw new Error(`Usage: -pr <whole Robux amount of at least ${minimumPackagePrice}>`);
-        const payment = await preparePayment(message.client, store, order, Number(amount));
-        await publishPaymentPanel(channel, store, order, payment);
-        await channel.setName(channelName(order)).catch(console.warn);
-        await updateDesignerPanel(channel, order).catch(console.warn);
-      }
-      await message.delete().catch(console.warn);
-    } catch (error) {
-      await channel.send(
-        notice("Order", error instanceof Error ? error.message : "Unable to process command."),
-      );
-    }
+    });
+  }
+  const action = command[1]?.toLowerCase() === "completed" ? "completed" : "pr";
+  if (!message.channel.isSendable()) {
+    console.warn(`Order command -${action}: cannot send in ${message.channelId}`);
     return true;
-  });
+  }
+  const reply = (body: string) =>
+    message.channel.isSendable()
+      ? message.channel.send(notice("Order", body))
+      : Promise.reject(new Error("Order command channel unavailable."));
+  const initial = await readOrders();
+  const existing = Object.values(initial.orders).find(
+    (o) => o.channelId === message.channelId && o.status !== "closed",
+  );
+  if (!existing) {
+    const reference = Object.values(initial.orders).find(
+      (o) => o.threadId === message.channelId && o.status !== "closed",
+    );
+    console.warn(`Order command -${action}: no active order for channel ${message.channelId}`);
+    await reply(
+      reference?.channelId
+        ? `Use this command in the main order channel <#${reference.channelId}>, not the References thread.`
+        : "This command must be used in an active Services order ticket.",
+    );
+    return true;
+  }
+  if (existing.closure || existing.designer !== message.author.id) {
+    console.warn(`Order command -${action}: rejected for order ${existing.id}`);
+    await reply(
+      existing.closure
+        ? "This order is closing. Retry Close if needed."
+        : "Only the assigned designer can use this command.",
+    );
+    return true;
+  }
+  const amount = (command[2] ?? "").trim();
+  if (
+    action === "pr" &&
+    (!/^\d+$/.test(amount) || Number(amount) < minimumPackagePrice || Number(amount) > 100000000)
+  ) {
+    await reply(`Usage: -pr <whole Robux amount of at least ${minimumPackagePrice}>`);
+    return true;
+  }
+  if (runningOrderCommands.has(existing.id)) {
+    await reply(
+      "An order command is already being processed. Please do not request another payment.",
+    );
+    return true;
+  }
+  runningOrderCommands.add(existing.id);
+  try {
+    // Acknowledge before entering the serialized queue or waiting on external APIs.
+    const progress = await reply(
+      action === "pr"
+        ? "Preparing your payment request… Please do not run the command again."
+        : "Completing your order…",
+    );
+    try {
+      await serialOrder(async () => {
+        const store = await readOrders();
+        const order = store.orders[existing.id];
+        if (
+          !order ||
+          order.channelId !== message.channelId ||
+          order.status === "closed" ||
+          order.closure
+        )
+          throw new Error("This order is no longer available.");
+        if (order.designer !== message.author.id)
+          throw new Error("Only the assigned designer can use this command.");
+        const channel = await orderChannel(message.client, order);
+        console.log(`Order command -${action}: processing order ${order.id}`);
+        if (action === "completed") {
+          await completeOrder(message.client, store, order, channel);
+        } else {
+          const payment = await preparePayment(message.client, store, order, Number(amount));
+          await publishPaymentPanel(channel, store, order, payment);
+          queueOrderRename(channel, order);
+          await updateDesignerPanel(channel, order).catch(console.warn);
+        }
+        console.log(`Order command -${action}: completed for order ${order.id}`);
+      });
+      await message.delete().catch(console.warn);
+      await progress.delete().catch(() => undefined);
+    } catch (error) {
+      console.error(`Order command -${action} failed for ${existing.id}: ${errorCode(error)}`);
+      const body = error instanceof Error ? error.message : "Unable to process command.";
+      await progress.edit(notice("Order", body)).catch(async () => {
+        await reply(body);
+      });
+    }
+  } finally {
+    runningOrderCommands.delete(existing.id);
+  }
+  return true;
 }
 export function startOrderMaintenance(client: Client): void {
   let busy = false;

@@ -109,10 +109,16 @@ async function startupTask(name: string, task: () => Promise<void>): Promise<voi
   debugEvent("startup", "task_started", { phase: name });
   try {
     await task();
-    debugEvent("startup", "task_finished", { phase: name, durationMs: Date.now() - started });
+    debugEvent("startup", "task_finished", {
+      phase: name,
+      durationMs: Date.now() - started,
+    });
   } catch (error) {
     console.error(`${name}:`, formatError(error));
-    debugEvent("startup", "task_failed", { phase: name, durationMs: Date.now() - started });
+    debugEvent("startup", "task_failed", {
+      phase: name,
+      durationMs: Date.now() - started,
+    });
   }
 }
 
@@ -163,7 +169,7 @@ client.once(Events.ClientReady, async (readyClient) => {
     ],
   });
   console.log(
-    `Logged in as ${readyClient.user.tag} (${readyClient.user.id}) | RD services and orders v11 | PID ${process.pid}`,
+    `Logged in as ${readyClient.user.tag} (${readyClient.user.id}) | RD services and orders v12 | PID ${process.pid}`,
   );
 
   console.log(`Configured guild: ${config.guildId}`);
@@ -183,7 +189,11 @@ client.once(Events.ClientReady, async (readyClient) => {
   await startupTask("Server state", async () => {
     await updateState((current) => {
       if (current.guildId && current.guildId !== config.guildId) {
-        return { ...current, guildId: config.guildId, pendingVerifications: {} };
+        return {
+          ...current,
+          guildId: config.guildId,
+          pendingVerifications: {},
+        };
       }
       return { ...current, guildId: config.guildId };
     });
@@ -278,14 +288,22 @@ client.on(Events.GuildMemberAdd, async (member) => {
 // Message commands: support ticket controls and utility prefix commands.
 client.on(Events.MessageCreate, (message) => {
   if (message.author.bot || message.guildId !== config.guildId) return;
-  if (/^-(mc|tax|funds)(?:\s|$)/i.test(message.content.trim())) {
+  if (/^-(mc|tax|funds|pr|completed|add|remove|rename|cr)(?:\s|$)/i.test(message.content.trim())) {
     console.log(
       `Prefix command received: ${message.content.trim().split(/\s+/)[0]} in ${message.channelId}`,
     );
   }
   void (async () => {
     if (await handleOrderMessage(message)) return;
-    if (!(await handleSupportPrefix(message))) await handlePrefixCommand(message, emojis);
+    if (await handleSupportPrefix(message)) return;
+    if (/^-(add|remove|rename|cr)(?:\s|$)/i.test(message.content.trim())) {
+      if (message.channel.isSendable())
+        await message.channel.send(
+          "This command is only available in an active Customer Relations support ticket.",
+        );
+      return;
+    }
+    await handlePrefixCommand(message, emojis);
   })().catch(async (error) => {
     console.error("Prefix command:", formatError(error));
     if (message.channel.isSendable())
@@ -371,11 +389,17 @@ client.on(Events.InteractionCreate, async (interaction) => {
     try {
       if (interaction.deferred || interaction.replied) {
         await interaction.editReply(
-          ephemeralContainerEdit({ title: "Something went wrong", body: "Please try again." }),
+          ephemeralContainerEdit({
+            title: "Something went wrong",
+            body: "Please try again.",
+          }),
         );
       } else if (!interaction.replied) {
         await interaction.reply(
-          ephemeralContainerReply({ title: "Something went wrong", body: "Please try again." }),
+          ephemeralContainerReply({
+            title: "Something went wrong",
+            body: "Please try again.",
+          }),
         );
       }
     } catch (replyError) {

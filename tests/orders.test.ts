@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { Message, TextChannel } from "discord.js";
 import { config } from "../src/core/config.ts";
 import { serviceConfig } from "../src/core/serviceConfig.ts";
 import {
   orderShirtReserved,
+  serialOrder,
+  type OrderStore,
   type OrderPayment,
   type ServiceOrder,
 } from "../src/commerce/orderStore.ts";
@@ -14,7 +17,7 @@ import {
 } from "../src/commerce/paymentPool.ts";
 import { availablePaymentShirts } from "../src/commerce/packages.ts";
 import { chargedPrice, shirtId } from "../src/commerce/roblox.ts";
-import { orderCommands } from "../src/commerce/orders.ts";
+import { handleOrderMessage, orderCommands, queueOrderRename } from "../src/commerce/orders.ts";
 import {
   servicesPayload,
   statusPayload,
@@ -65,14 +68,20 @@ test("orders share exactly the same ten rotation shirts as packages", () => {
 test("active and retired reservations block both checkout pools; released shirts return", () => {
   const [first, second] = config.packages.paymentShirtUrls.map(shirtId);
   assert.ok(first && second);
-  const packageOrders = { existing: { assetId: first, status: "awaiting-payment" as const } };
+  const packageOrders = {
+    existing: { assetId: first, status: "awaiting-payment" as const },
+  };
   const candidates = availablePaymentShirts(packageOrders);
   assert.equal(packageShirtReserved(packageOrders.existing), true);
   assert.equal(packageShirtReserved({ status: "retired", shirtClosed: true }), true);
   assert.equal(packageShirtReserved({ status: "delivered", shirtClosed: true }), false);
   assert.equal(orderShirtReserved(payment), true);
   assert.equal(
-    orderShirtReserved({ ...payment, state: "retired", closedAt: payment.createdAt }),
+    orderShirtReserved({
+      ...payment,
+      state: "retired",
+      closedAt: payment.createdAt,
+    }),
     true,
   );
   assert.equal(
@@ -132,7 +141,12 @@ test("service command and panels serialize with separate statuses and exact depa
     "<:closed1:111111111111111111><:closed2:222222222222222222><:closed3:333333333333333333>";
   const status = JSON.stringify(
     statusPayload(
-      { Liveries: "closed", Clothing: "opened", Graphics: "delayed", Development: "reimagined" },
+      {
+        Liveries: "closed",
+        Clothing: "opened",
+        Graphics: "delayed",
+        Development: "reimagined",
+      },
       { closed: emoji },
     ).components,
   );
@@ -166,4 +180,113 @@ test("payment and transcript payloads use correct 90% payout and one customer li
     JSON.stringify(orderTranscriptPayload(closed, true).components),
     /References Transcript/,
   );
+});
+
+function commandFixture() {
+  const channelId = "100000000000000010";
+  const order: ServiceOrder = {
+    ...sample,
+    channelId,
+    status: "claimed",
+    payments: [],
+  };
+  const store: OrderStore = {
+    statuses: {
+      Liveries: "opened",
+      Clothing: "closed",
+      Graphics: "closed",
+      Development: "closed",
+    },
+    orders: { [order.id]: order },
+  };
+  const sent: string[] = [];
+  const edited: string[] = [];
+  const channel = {
+    isSendable: () => true,
+    send: async (payload: unknown) => {
+      sent.push(JSON.stringify(payload));
+      return {
+        edit: async (next: unknown) => {
+          edited.push(JSON.stringify(next));
+        },
+        delete: async () => undefined,
+      };
+    },
+  };
+  const message = {
+    author: { bot: false, id: order.designer },
+    guildId: config.guildId,
+    channelId,
+    content: "-pr 500",
+    channel,
+    attachments: { some: () => false },
+    client: { channels: { fetch: async () => null } },
+    delete: async () => undefined,
+  } as unknown as Message;
+  return { order, store, sent, edited, message };
+}
+
+test("order commands explain missing tickets, reference threads and unauthorized designers", async () => {
+  const { store, sent, message, order } = commandFixture();
+  const outside = { ...message, channelId: "100000000000000011" } as Message;
+  assert.equal(await handleOrderMessage(outside, async () => store), true);
+  assert.match(sent.pop() ?? "", /active Services order ticket/);
+  const thread = { ...message, channelId: order.threadId } as Message;
+  assert.equal(await handleOrderMessage(thread, async () => store), true);
+  assert.match(sent.pop() ?? "", /main order channel/);
+  const wrongUser = {
+    ...message,
+    author: { bot: false, id: order.owner },
+  } as Message;
+  assert.equal(await handleOrderMessage(wrongUser, async () => store), true);
+  assert.match(sent.pop() ?? "", /Only the assigned designer/);
+});
+
+test("payment command acknowledges before the order queue clears and rejects repeated requests", async () => {
+  const { store, sent, edited, message } = commandFixture();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const blocked = serialOrder(() => gate);
+  const request = handleOrderMessage(message, async () => store);
+  try {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.match(sent[0] ?? "", /Preparing your payment request/);
+    assert.equal(await handleOrderMessage(message, async () => store), true);
+    assert.match(sent[1] ?? "", /already being processed/);
+  } finally {
+    release();
+    await blocked;
+    await request;
+  }
+  assert.match(edited[0] ?? "", /Order channel unavailable/);
+});
+
+test("slow channel renames do not block order work and coalesce newer status names", async () => {
+  const { order } = commandFixture();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const names: string[] = [];
+  const channel = {
+    id: order.channelId,
+    name: "old-name",
+    setName: async (name: string) => {
+      names.push(name);
+      if (names.length === 1) await gate;
+    },
+  } as unknown as TextChannel;
+  queueOrderRename(channel, { ...order, status: "started" });
+  queueOrderRename(channel, { ...order, status: "hold" });
+  queueOrderRename(channel, { ...order, status: "payment" });
+  try {
+    assert.equal(await serialOrder(async () => 42), 42);
+    assert.deepEqual(names, ["🟢-designer"]);
+  } finally {
+    release();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  assert.deepEqual(names, ["🟢-designer", "🔴-designer"]);
 });
