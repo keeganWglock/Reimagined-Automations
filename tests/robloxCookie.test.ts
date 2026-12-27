@@ -42,11 +42,11 @@ test("payment-group access check requests a supported sale page size", async () 
   try {
     globalThis.fetch = async (input) => {
       requested = String(input);
-      return new Response("{}", { status: 200 });
+      return Response.json({ data: [] });
     };
     await paymentGroupAccessible("test-cookie");
     const url = new URL(requested);
-    assert.equal(url.searchParams.get("limit"), "10");
+    assert.equal(url.searchParams.get("limit"), "100");
     assert.equal(url.searchParams.get("transactionType"), "Sale");
   } finally {
     globalThis.fetch = previousFetch;

@@ -206,7 +206,7 @@ test("published rotation shirt uses collectible pricing and off-sale endpoints",
   }
 });
 
-test("Roblox HTTP 429 shows a friendly retry message without hiding other API errors", async () => {
+test("Roblox HTTP 429 shows a friendly retry message and suppresses repeated sales requests", async () => {
   const originalFetch = globalThis.fetch;
   const previousCookie = process.env.ROBLOX_COOKIE;
   process.env.ROBLOX_COOKIE = "test-cookie-not-a-real-credential";
@@ -218,12 +218,15 @@ test("Roblox HTTP 429 shows a friendly retry message without hiding other API er
     end: "2026-12-27T00:00:00Z",
     used: new Set<string>(),
   };
-  let status = 429;
-  let code = 0;
+  let calls = 0;
   try {
     globalThis.fetch = async (input) => {
       assert.match(String(input), /\/transactions\?/);
-      return Response.json({ errors: [{ code }] }, { status });
+      calls += 1;
+      return Response.json(
+        { errors: [{ code: 0 }] },
+        { status: 429, headers: { "Retry-After": "300" } },
+      );
     };
     const expected =
       "RateLimited, too many requests, try again in 5 minutes. Thank you for your patience and cooperation.";
@@ -232,19 +235,12 @@ test("Roblox HTTP 429 shows a friendly retry message without hiding other API er
       status: 429,
       apiCode: 0,
     });
-    code = 99;
     await assert.rejects(findSale(options), {
       message: expected,
       status: 429,
-      apiCode: 99,
-    });
-    status = 400;
-    code = 0;
-    await assert.rejects(findSale(options), {
-      message: "Roblox request failed (HTTP 400, group_sales, API code 0).",
-      status: 400,
       apiCode: 0,
     });
+    assert.equal(calls, 1);
   } finally {
     globalThis.fetch = originalFetch;
     if (previousCookie === undefined) delete process.env.ROBLOX_COOKIE;

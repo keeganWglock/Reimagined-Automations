@@ -6,7 +6,14 @@
  * Debug: Check authenticated-user and group-sales status; never print the cookie.
  */
 import { randomBytes } from "node:crypto";
-import { chmod, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdir,
+  readFile,
+  rename,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
 import path from "node:path";
 import {
   ActionRowBuilder,
@@ -27,6 +34,7 @@ import {
 import { config } from "../core/config.js";
 import { debugEvent } from "../core/debug.js";
 import { projectPath } from "../core/state.js";
+import { fetchGroupSales, salesPageSize } from "./robloxSales.js";
 
 const cookiePath = projectPath("data", "roblox-cookie.txt");
 const updateButtonId = "roblox-cookie:update";
@@ -43,8 +51,14 @@ let monitorClient: Client | undefined;
 /** Reject malformed input before it can be used in an HTTP Cookie header. */
 function normalizeCookie(input: string): string {
   const cookie = input.trim().replace(/^\.ROBLOSECURITY=/i, "");
-  if (cookie.length < 20 || cookie.length > 4000 || /[\s;\r\n\x00-\x1f\x7f]/.test(cookie)) {
-    throw new Error("Paste one Roblox cookie value without spaces or extra cookie fields.");
+  if (
+    cookie.length < 20 ||
+    cookie.length > 4000 ||
+    /[\s;\r\n\x00-\x1f\x7f]/.test(cookie)
+  ) {
+    throw new Error(
+      "Paste one Roblox cookie value without spaces or extra cookie fields.",
+    );
   }
   return cookie;
 }
@@ -56,8 +70,11 @@ export async function getRobloxCookie(): Promise<string | undefined> {
       currentCookie = normalizeCookie(await readFile(cookiePath, "utf8"));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      const fromEnvironment = process.env.ROBLOX_COOKIE ?? process.env.ROBLOX_SECURITY_COOKIE;
-      currentCookie = fromEnvironment ? normalizeCookie(fromEnvironment) : undefined;
+      const fromEnvironment =
+        process.env.ROBLOX_COOKIE ?? process.env.ROBLOX_SECURITY_COOKIE;
+      currentCookie = fromEnvironment
+        ? normalizeCookie(fromEnvironment)
+        : undefined;
     }
     cookieLoaded = true;
   }
@@ -65,7 +82,18 @@ export async function getRobloxCookie(): Promise<string | undefined> {
 }
 
 /** Check whether Roblox accepts a cookie without exposing its value in errors. */
-async function authenticatedUser(cookie: string): Promise<{ id: number; name: string }> {
+class CookieCheckError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
+async function authenticatedUser(
+  cookie: string,
+): Promise<{ id: number; name: string }> {
   let response: Response;
   try {
     response = await fetch("https://users.roblox.com/v1/users/authenticated", {
@@ -77,12 +105,19 @@ async function authenticatedUser(cookie: string): Promise<{ id: number; name: st
     throw new Error("Roblox could not be reached. The cookie was not changed.");
   }
   if (!response.ok)
-    throw new Error(
+    throw new CookieCheckError(
       `Roblox rejected the cookie check (HTTP ${response.status}). The cookie was not changed.`,
+      response.status,
     );
   const user = (await response.json()) as { id?: number; name?: string };
-  if (!Number.isSafeInteger(user.id) || !user.name || !/^[A-Za-z0-9_]{3,20}$/.test(user.name)) {
-    throw new Error("Roblox did not return an authenticated user. The cookie was not changed.");
+  if (
+    !Number.isSafeInteger(user.id) ||
+    !user.name ||
+    !/^[A-Za-z0-9_]{3,20}$/.test(user.name)
+  ) {
+    throw new Error(
+      "Roblox did not return an authenticated user. The cookie was not changed.",
+    );
   }
   return { id: user.id!, name: user.name };
 }
@@ -91,22 +126,24 @@ async function authenticatedUser(cookie: string): Promise<{ id: number; name: st
 export async function paymentGroupAccessible(cookie: string): Promise<void> {
   let response: Response;
   try {
-    // Roblox's transaction pages use supported sizes such as 10; a size of 1 fails validation.
-    const query = new URLSearchParams({ transactionType: "Sale", limit: "10", sortOrder: "Desc" });
-    response = await fetch(
+    const query = new URLSearchParams({
+      transactionType: "Sale",
+      limit: salesPageSize,
+      sortOrder: "Desc",
+    });
+    response = await fetchGroupSales(
       `https://economy.roblox.com/v2/groups/${config.packages.paymentGroupId}/transactions?${query}`,
-      {
-        headers: { Cookie: `.ROBLOSECURITY=${cookie}` },
-        redirect: "error",
-        signal: AbortSignal.timeout(12000),
-      },
+      cookie,
     );
   } catch {
-    throw new Error("Roblox payment-group sales could not be reached. The cookie was not changed.");
+    throw new Error(
+      "Roblox payment-group sales could not be reached. The cookie was not changed.",
+    );
   }
   if (!response.ok)
-    throw new Error(
+    throw new CookieCheckError(
       `This cookie cannot read payment-group sales (HTTP ${response.status}). The cookie was not changed.`,
+      response.status,
     );
 }
 
@@ -136,7 +173,9 @@ async function replaceRobloxCookie(input: string): Promise<string> {
 /** Build the private Components V2 alert requested by the owner. */
 export function robloxCookieErrorPayload() {
   const container = new ContainerBuilder()
-    .addTextDisplayComponents(new TextDisplayBuilder().setContent("# Roblox Cookie Error"))
+    .addTextDisplayComponents(
+      new TextDisplayBuilder().setContent("# Roblox Cookie Error"),
+    )
     .addSeparatorComponents(new SeparatorBuilder().setDivider(true))
     .addTextDisplayComponents(
       new TextDisplayBuilder().setContent(
@@ -152,7 +191,10 @@ export function robloxCookieErrorPayload() {
           .setStyle(ButtonStyle.Primary),
       ),
     );
-  return { flags: [MessageFlags.IsComponentsV2] as const, components: [container] };
+  return {
+    flags: [MessageFlags.IsComponentsV2] as const,
+    components: [container],
+  };
 }
 
 /** Report one DM per failure episode; never include the cookie or HTTP response body. */
@@ -160,14 +202,18 @@ export async function reportRobloxCookieFailure(): Promise<void> {
   if (alertSent || alertInFlight || !monitorClient) return;
   alertInFlight = true;
   try {
-    const owner = await monitorClient.users.fetch(config.packages.robloxCookieOwnerDiscordId);
+    const owner = await monitorClient.users.fetch(
+      config.packages.robloxCookieOwnerDiscordId,
+    );
     await owner.send(robloxCookieErrorPayload());
     alertSent = true;
     debugEvent("roblox", "cookie_alert_sent", {
       userId: config.packages.robloxCookieOwnerDiscordId,
     });
   } catch {
-    console.warn("Could not deliver the Roblox cookie error DM to the configured owner.");
+    console.warn(
+      "Could not deliver the Roblox cookie error DM to the configured owner.",
+    );
   } finally {
     alertInFlight = false;
   }
@@ -192,7 +238,14 @@ export function startRobloxCookieMonitor(client: Client): void {
       await paymentGroupAccessible(cookie);
       noteRobloxCookieSuccess();
       debugEvent("roblox", "cookie_health_ok", { phase: "group_sales" });
-    } catch {
+    } catch (error) {
+      if (error instanceof CookieCheckError && error.status === 429) {
+        debugEvent("roblox", "cookie_health_deferred", {
+          phase: "group_sales",
+          httpStatus: 429,
+        });
+        return; // A rate limit is not evidence that the cookie is invalid.
+      }
       debugEvent("roblox", "cookie_health_failed", { phase: "group_sales" });
       await reportRobloxCookieFailure();
     }
@@ -206,7 +259,8 @@ export function startRobloxCookieMonitor(client: Client): void {
 export function isRobloxCookieInteraction(interaction: Interaction): boolean {
   return (
     (interaction.isButton() || interaction.isModalSubmit()) &&
-    (interaction.customId === updateButtonId || interaction.customId === updateModalId)
+    (interaction.customId === updateButtonId ||
+      interaction.customId === updateModalId)
   );
 }
 
@@ -214,7 +268,10 @@ export function isRobloxCookieInteraction(interaction: Interaction): boolean {
 export async function handleRobloxCookieInteraction(
   interaction: ButtonInteraction | ModalSubmitInteraction,
 ): Promise<void> {
-  if (interaction.user.id !== config.packages.robloxCookieOwnerDiscordId || interaction.guildId) {
+  if (
+    interaction.user.id !== config.packages.robloxCookieOwnerDiscordId ||
+    interaction.guildId
+  ) {
     await interaction.reply({
       content: "This update is available only in the owner's DM.",
       flags: [MessageFlags.Ephemeral],
@@ -242,7 +299,9 @@ export async function handleRobloxCookieInteraction(
   // This modal is DM-only, so its confirmation stays private without an ephemeral flag.
   await interaction.deferReply();
   try {
-    const username = await replaceRobloxCookie(interaction.fields.getTextInputValue(cookieInputId));
+    const username = await replaceRobloxCookie(
+      interaction.fields.getTextInputValue(cookieInputId),
+    );
     debugEvent("roblox", "cookie_replaced", { userId: interaction.user.id });
     await interaction.editReply(
       `Roblox cookie updated and verified for **${username}**. The bot is using it now.`,

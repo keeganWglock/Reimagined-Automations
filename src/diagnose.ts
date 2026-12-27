@@ -8,8 +8,11 @@ import "dotenv/config";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { config } from "./core/config.js";
-import { projectPath } from "./core/state.js";
-import { inspectPaymentShirts } from "./commerce/packages.js";
+import { hasExternalDataDirectory, projectPath } from "./core/state.js";
+import {
+  inspectPackageStorage,
+  inspectPaymentShirts,
+} from "./commerce/packages.js";
 import { reservedOrderShirtIds, loadOrders } from "./commerce/orderStore.js";
 import { freeRotationShirts } from "./commerce/paymentPool.js";
 
@@ -21,7 +24,11 @@ const templateNames = [
 ] as const;
 
 /** Read a saved JSON file while distinguishing absence from malformed JSON. */
-function jsonFile(file: string): { found: boolean; value?: unknown; invalid?: boolean } {
+function jsonFile(file: string): {
+  found: boolean;
+  value?: unknown;
+  invalid?: boolean;
+} {
   if (!existsSync(file)) return { found: false };
   try {
     return { found: true, value: JSON.parse(readFileSync(file, "utf8")) };
@@ -36,7 +43,9 @@ function report(label: string, ok: boolean, detail: string): void {
 }
 
 const envPath = projectPath(".env");
-const envMode = existsSync(envPath) ? statSync(envPath).mode & 0o777 : undefined;
+const envMode = existsSync(envPath)
+  ? statSync(envPath).mode & 0o777
+  : undefined;
 report(
   "environment file",
   envMode !== undefined && (envMode & 0o077) === 0,
@@ -46,9 +55,16 @@ const enabledScopes = (process.env.DEBUG_SCOPES ?? "")
   .split(",")
   .map((scope) => scope.trim())
   .filter((scope) =>
-    ["*", "startup", "package", "support", "roblox", "dock", "verification", "embed"].includes(
-      scope,
-    ),
+    [
+      "*",
+      "startup",
+      "package",
+      "support",
+      "roblox",
+      "dock",
+      "verification",
+      "embed",
+    ].includes(scope),
   );
 report("debug scopes", true, enabledScopes.join(",") || "off");
 
@@ -57,7 +73,10 @@ for (const [label, ready] of [
   ["Discord token", !!(process.env.DISCORD_TOKEN || process.env.BOT_TOKEN)],
   ["Dock settings", !!(process.env.DOCK_API_KEY && process.env.DOCK_PID)],
   ["Cookie API", !!process.env.COOKIE_API_KEY],
-  ["Cookie API bot token mode", process.env.COOKIE_API_USE_DIRECT_TOKEN === "true"],
+  [
+    "Cookie API bot token mode",
+    process.env.COOKIE_API_USE_DIRECT_TOKEN === "true",
+  ],
   [
     "Roblox cookie",
     existsSync(projectPath("data", "roblox-cookie.txt")) ||
@@ -74,10 +93,15 @@ for (const name of templateNames) {
       ? (file.value as Record<string, unknown>)
       : undefined;
   const required =
-    name === "packageRequestMessage.json" ? ["title", "body", "buttonLabel"] : ["title", "body"];
+    name === "packageRequestMessage.json"
+      ? ["title", "body", "buttonLabel"]
+      : ["title", "body"];
   const valid =
     !!object &&
-    required.every((key) => typeof object[key] === "string" && !!(object[key] as string).trim());
+    required.every(
+      (key) =>
+        typeof object[key] === "string" && !!(object[key] as string).trim(),
+    );
   report(
     name,
     valid,
@@ -92,9 +116,29 @@ for (const name of templateNames) {
 }
 
 // Count records and reservations only; do not print customer or order details.
+try {
+  const storage = await inspectPackageStorage();
+  report(
+    "package persistence",
+    storage.exists && storage.missingFiles === 0,
+    `${storage.directory}; ${storage.approved} approved, ${storage.sold} sold, ${storage.pending} pending; ${storage.missingFiles} approved listings missing files${storage.exists ? "" : "; ledger absent"}`,
+  );
+} catch {
+  report(
+    "package persistence",
+    false,
+    "ledger unavailable; check the configured runtime directory",
+  );
+}
 const packages = jsonFile(projectPath("data", "packages.json"));
 if (packages.invalid) report("package store", false, "invalid JSON");
-else {
+else if (hasExternalDataDirectory && !packages.found) {
+  report(
+    "package store",
+    false,
+    "persistent ledger missing; checkout is blocked until restored",
+  );
+} else {
   type StoredOrders = Parameters<typeof inspectPaymentShirts>[0];
   const store = packages.value as
     { packages?: Record<string, unknown>; orders?: StoredOrders } | undefined;
@@ -102,8 +146,8 @@ else {
   const pool = inspectPaymentShirts(orders);
   report(
     "package store",
-    true,
-    `${Object.keys(store?.packages ?? {}).length} listings, ${Object.keys(orders).length} orders`,
+    packages.found,
+    `${Object.keys(store?.packages ?? {}).length} listings, ${Object.keys(orders).length} orders${packages.found ? "" : "; ledger absent"}`,
   );
   try {
     const reserved = await reservedOrderShirtIds();
@@ -117,12 +161,18 @@ else {
     report(
       "service orders",
       true,
-      `${Object.keys(serviceOrders.orders).length} records; ${Object.entries(serviceOrders.statuses)
+      `${Object.keys(serviceOrders.orders).length} records; ${Object.entries(
+        serviceOrders.statuses,
+      )
         .map(([name, status]) => `${name}: ${status}`)
         .join(", ")}`,
     );
   } catch {
-    report("payment shirts", false, "service order store unreadable; checkout must stay reserved");
+    report(
+      "payment shirts",
+      false,
+      "service order store unreadable; checkout must stay reserved",
+    );
   }
 }
 
@@ -130,7 +180,10 @@ const tickets = jsonFile(projectPath("data", "supportTickets.json"));
 if (tickets.invalid) report("support tickets", false, "invalid JSON");
 else {
   const values = Object.values(
-    (tickets.value ?? {}) as Record<string, { status?: string; closeRequested?: boolean }>,
+    (tickets.value ?? {}) as Record<
+      string,
+      { status?: string; closeRequested?: boolean }
+    >,
   );
   report(
     "support tickets",
@@ -146,6 +199,8 @@ for (const [label, relative] of Object.entries(config.assets).filter(
   report(
     `asset ${label}`,
     existsSync(projectPath(relative)),
-    existsSync(projectPath(relative)) ? "present" : `missing ${path.basename(relative)}`,
+    existsSync(projectPath(relative))
+      ? "present"
+      : `missing ${path.basename(relative)}`,
   );
 }

@@ -6,12 +6,33 @@
  * Debug: Check JSON validity and saved message IDs before replacing state.
  */
 import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 // This module lives in src/core. Resolve from the file so PM2 can use any cwd.
-const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const dataDir = path.join(rootDir, "data");
+const rootDir = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "../..",
+);
+// Keep runtime records outside the Git checkout when a migrated directory is configured.
+// Never create a new empty external directory on a typo or missing mount.
+const configuredDataDir = process.env.REIMAGINED_DATA_DIR?.trim();
+export const hasExternalDataDirectory = !!configuredDataDir;
+if (configuredDataDir && !path.isAbsolute(configuredDataDir)) {
+  throw new Error("REIMAGINED_DATA_DIR must be an absolute path.");
+}
+const dataDir = configuredDataDir
+  ? path.resolve(configuredDataDir)
+  : path.join(rootDir, "data");
+if (
+  configuredDataDir &&
+  !statSync(dataDir, { throwIfNoEntry: false })?.isDirectory()
+) {
+  throw new Error(
+    "Configured runtime data directory does not exist. Restore it before starting the bot.",
+  );
+}
 const statePath = path.join(dataDir, "state.json");
 
 export type PendingVerification = {
@@ -62,7 +83,11 @@ export async function updateState(
     const current = await loadState();
     nextState = await updater(current);
     await mkdir(dataDir, { recursive: true });
-    await writeFile(statePath, `${JSON.stringify(nextState, null, 2)}\n`, "utf8");
+    await writeFile(
+      statePath,
+      `${JSON.stringify(nextState, null, 2)}\n`,
+      "utf8",
+    );
   });
   await writeQueue;
   return nextState;
@@ -70,5 +95,12 @@ export async function updateState(
 
 /** Resolve an asset or data path from the project root, independent of working directory. */
 export function projectPath(...parts: string[]): string {
+  if (!parts.length) return rootDir;
+  const relative = path.join(...parts);
+  // Handle both projectPath("data", "file") and older saved "data/package-files/..." paths.
+  if (relative === "data") return dataDir;
+  if (relative.startsWith(`data${path.sep}`)) {
+    return path.join(dataDir, relative.slice(5));
+  }
   return path.join(rootDir, ...parts);
 }

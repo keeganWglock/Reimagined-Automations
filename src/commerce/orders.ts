@@ -25,7 +25,7 @@ import {
   type TextChannel,
 } from "discord.js";
 import { config } from "../core/config.js";
-import { projectPath } from "../core/state.js";
+import { hasExternalDataDirectory, projectPath } from "../core/state.js";
 import { errorCode } from "../core/debug.js";
 import { ephemeralContainerReply, ephemeralContainerEdit } from "../core/ui.js";
 import {
@@ -930,7 +930,11 @@ async function packagePayments(): Promise<PackagePayment[]> {
     };
     return Object.values(data.orders ?? {});
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    if (
+      (error as NodeJS.ErrnoException).code === "ENOENT" &&
+      !hasExternalDataDirectory
+    )
+      return [];
     throw error;
   }
 }
@@ -1443,7 +1447,7 @@ export async function handleOrderInteraction(i: Interaction): Promise<void> {
           response = "Payment verified.";
         else if (action === "paid")
           response =
-            "No matching Roblox sale yet. If you have paid, allow time for the transaction to appear and try again. Do not pay twice.";
+            "No matching Roblox sale yet. If you have paid, wait at least 30 seconds for the transaction to appear and try again. Do not pay twice.";
         else {
           if (
             payment.state !== "active" ||
@@ -1744,6 +1748,8 @@ export function needsClosedPaymentReview(
 }
 export function startOrderMaintenance(client: Client): void {
   let busy = false;
+  const nextSaleCheck = new Map<string, number>();
+  const retiredCheckMs = 5 * 60 * 1000;
   const sweep = async () => {
     if (busy) return;
     busy = true;
@@ -1820,8 +1826,12 @@ export function startOrderMaintenance(client: Client): void {
             )
               await logOrder(client, store, order).catch(console.error);
             for (const payment of order.payments) {
-              if (payment.state === "released") continue;
+              if (payment.state === "released") {
+                nextSaleCheck.delete(payment.id);
+                continue;
+              }
               if (payment.state === "paid") {
+                nextSaleCheck.delete(payment.id);
                 if (needsClosedPaymentReview(order, payment)) {
                   try {
                     const log = await privateTranscriptChannel(client);
@@ -1874,6 +1884,8 @@ export function startOrderMaintenance(client: Client): void {
                 await stopPayment(client, store, order, payment);
                 payment.state = "retired";
                 await saveOrders(store);
+                if (Date.now() < (nextSaleCheck.get(payment.id) ?? 0)) continue;
+                nextSaleCheck.set(payment.id, Date.now() + retiredCheckMs);
                 const sale = await checkPayment(store, payment);
                 if (sale)
                   await recordPayment(client, store, order, payment, sale);

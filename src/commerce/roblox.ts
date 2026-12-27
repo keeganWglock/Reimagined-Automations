@@ -6,6 +6,7 @@
  * Debug: Check HTTP status and assetId; never log request headers or the cookie.
  */
 import { config } from "../core/config.js";
+import { fetchGroupSales, salesPageSize } from "../integrations/robloxSales.js";
 import { debugEvent } from "../core/debug.js";
 import { DockApiError, getDiscordVerification } from "../integrations/dock.js";
 import {
@@ -92,18 +93,21 @@ async function request(
       "Roblox checkout is not configured. The owner has been notified.",
     );
   }
+  const activeCookie = cookie;
   const headers: Record<string, string> = {
     Cookie: `.ROBLOSECURITY=${cookie}`,
   };
   if (body) headers["Content-Type"] = "application/json";
   const send = () =>
-    fetch(url, {
-      method,
-      headers,
-      ...(body ? { body: JSON.stringify(body) } : {}),
-      redirect: "error",
-      signal: AbortSignal.timeout(12000),
-    });
+    phase === "group_sales"
+      ? fetchGroupSales(url, activeCookie)
+      : fetch(url, {
+          method,
+          headers,
+          ...(body ? { body: JSON.stringify(body) } : {}),
+          redirect: "error",
+          signal: AbortSignal.timeout(12000),
+        });
   let response: Response;
   try {
     response = await send();
@@ -434,9 +438,9 @@ export async function findSale(options: {
   for (let page = 0; page < 10; page++) {
     const params = new URLSearchParams({
       transactionType: "Sale",
-      limit: "100",
+      limit: salesPageSize,
       sortOrder: "Desc",
-      cursor,
+      ...(cursor ? { cursor } : {}),
     });
     const response = await request(
       `https://economy.roblox.com/v2/groups/${config.packages.paymentGroupId}/transactions?${params}`,
