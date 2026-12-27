@@ -111,3 +111,41 @@ test("Dock account lookup handles both a linked account and no link", async () =
     else process.env.DOCK_API_KEY = priorKey;
   }
 });
+
+test("published rotation shirt uses collectible pricing and off-sale endpoints", async () => {
+  const originalFetch = globalThis.fetch;
+  const previousCookie = process.env.ROBLOX_COOKIE;
+  process.env.ROBLOX_COOKIE = "test-cookie-not-a-real-credential";
+  const assetId = "73906263929905";
+  const collectible = "11111111-2222-3333-4444-555555555555";
+  let forSale = false;
+  let price = 0;
+  const changes: Record<string, unknown>[] = [];
+  try {
+    globalThis.fetch = async (input, init) => {
+      const url = String(input);
+      if (url === `https://economy.roblox.com/v2/assets/${assetId}/details`) {
+        return Response.json({ Creator: { CreatorTargetId: 766046325, CreatorType: "Group" }, AssetTypeId: 2, IsForSale: forSale, PriceInRobux: price, CollectibleItemId: collectible });
+      }
+      assert.equal(url, `https://itemconfiguration.roblox.com/v1/collectibles/${collectible}`);
+      assert.equal(init?.method, "PATCH");
+      const body = JSON.parse(String(init.body));
+      changes.push(body);
+      forSale = body.saleStatus === 0;
+      if (forSale) price = body.priceInRobux;
+      return Response.json({});
+    };
+    await updateShirtPrice(assetId, 358);
+    assert.equal(price, 358);
+    assert.equal(forSale, true);
+    assert.equal(changes[0]?.optOutFromRegionalPricing, true);
+    const { closeShirt } = await import("../src/commerce/roblox.ts");
+    await closeShirt(assetId);
+    assert.equal(forSale, false);
+    assert.deepEqual(changes[1], { saleStatus: 1 });
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (previousCookie === undefined) delete process.env.ROBLOX_COOKIE;
+    else process.env.ROBLOX_COOKIE = previousCookie;
+  }
+});

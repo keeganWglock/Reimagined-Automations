@@ -71,7 +71,11 @@ import {
   type StatusIcons,
 } from "../embeds/services.js";
 
-import { withShirtReservation, packageShirtReserved, freeRotationShirts } from "./paymentPool.js";
+import {
+  withShirtReservation,
+  packageShirtReserved,
+  freeRotationShirts,
+} from "./paymentPool.js";
 import { checkTranscriptLimit, createTranscript } from "../features/support.js";
 
 const prefix = "rd:order:";
@@ -101,7 +105,10 @@ export const orderCommands = [
         .setRequired(true)
         .addChoices(
           statusNames.map((s) => ({
-            name: s === "reimagined" ? "Reimagined+" : s.charAt(0).toUpperCase() + s.slice(1),
+            name:
+              s === "reimagined"
+                ? "Reimagined+"
+                : s.charAt(0).toUpperCase() + s.slice(1),
             value: s,
           })),
         ),
@@ -111,7 +118,9 @@ export const orderCommands = [
 
 // Load the three supplied status emoji pieces, without spaces between them.
 export async function syncStatusIcons(guild: Guild): Promise<void> {
-  const names = (await readdir(projectPath("assets", "emojis"))).filter((f) => /\.png$/i.test(f));
+  const names = (await readdir(projectPath("assets", "emojis"))).filter((f) =>
+    /\.png$/i.test(f),
+  );
   await guild.emojis.fetch();
   const appEmojis = guild.client.application?.emojis;
   let applicationReady = false;
@@ -130,14 +139,17 @@ export async function syncStatusIcons(guild: Guild): Promise<void> {
         );
         const name = `rd_${status}_${index + 1}`;
         let emoji = guild.emojis.cache.find(
-          (e) => e.name === name || normalize(e.name ?? "") === normalize(wanted),
+          (e) =>
+            e.name === name || normalize(e.name ?? "") === normalize(wanted),
         );
         if (emoji) {
           output.push(`<:${emoji.name}:${emoji.id}>`);
           continue;
         }
         if (!candidate) throw new Error(`Missing ${wanted}.png`);
-        const attachment = await readFile(projectPath("assets", "emojis", candidate));
+        const attachment = await readFile(
+          projectPath("assets", "emojis", candidate),
+        );
         // Application emojis provide a fallback when guild emoji slots are full.
         if (appEmojis) {
           if (!applicationReady) {
@@ -170,7 +182,9 @@ export async function syncStatusIcons(guild: Guild): Promise<void> {
         }
       }
       next[status] = output.join("");
-      console.log(`Service status ${status}: synced ${output.length} emoji pieces`);
+      console.log(
+        `Service status ${status}: synced ${output.length} emoji pieces`,
+      );
     } catch (error) {
       console.warn(
         `Service status ${status}: ${error instanceof Error ? error.message : "unavailable"}. Using text fallback.`,
@@ -181,7 +195,10 @@ export async function syncStatusIcons(guild: Guild): Promise<void> {
 }
 async function publishPanel(client: Client, store: OrderStore) {
   const channel = await client.channels.fetch(config.channels.services);
-  if (channel?.type !== ChannelType.GuildText || channel.guildId !== config.guildId)
+  if (
+    channel?.type !== ChannelType.GuildText ||
+    channel.guildId !== config.guildId
+  )
     throw new Error("Services channel unavailable.");
   const payload = servicesPayload();
   let existing = store.panelId
@@ -215,7 +232,11 @@ function memberRole(
   id: string,
 ): boolean {
   const roles = i.member?.roles;
-  return !!id && !!roles && (Array.isArray(roles) ? roles.includes(id) : roles.cache.has(id));
+  return (
+    !!id &&
+    !!roles &&
+    (Array.isArray(roles) ? roles.includes(id) : roles.cache.has(id))
+  );
 }
 function designerAllowed(
   i: ButtonInteraction | ModalSubmitInteraction,
@@ -239,7 +260,8 @@ function availability(
   service: ServiceName,
 ): string | undefined {
   const state = store.statuses[service];
-  if (!state || state === "closed") return `${service} orders are currently closed.`;
+  if (!state || state === "closed")
+    return `${service} orders are currently closed.`;
   if (state === "reimagined" && !memberRole(i, serviceConfig.membershipRole))
     return "This service is currently limited to Reimagined+ members.";
   if (!serviceConfig.designerRoles[service])
@@ -266,10 +288,34 @@ function onboardingModal(id: string, data?: Onboarding) {
     .setCustomId(id)
     .setTitle("Onboarding Information")
     .addComponents(
-      modalField("products", "Product(s)", TextInputStyle.Short, 100, data?.products),
-      modalField("quantity", "Quantity", TextInputStyle.Short, 5, data && String(data.quantity)),
-      modalField("budget", "Budget (Robux)", TextInputStyle.Short, 9, data && String(data.budget)),
-      modalField("description", "Description", TextInputStyle.Paragraph, 1200, data?.description),
+      modalField(
+        "products",
+        "Product(s)",
+        TextInputStyle.Short,
+        100,
+        data?.products,
+      ),
+      modalField(
+        "quantity",
+        "Quantity",
+        TextInputStyle.Short,
+        5,
+        data && String(data.quantity),
+      ),
+      modalField(
+        "budget",
+        "Budget (Robux)",
+        TextInputStyle.Short,
+        9,
+        data && String(data.budget),
+      ),
+      modalField(
+        "description",
+        "Description",
+        TextInputStyle.Paragraph,
+        1200,
+        data?.description,
+      ),
     );
 }
 function parseOnboarding(i: ModalSubmitInteraction): Onboarding {
@@ -314,7 +360,10 @@ function channelName(order: ServiceOrder) {
 // Discord can rate-limit channel renames for minutes. Names are cosmetic;
 // keep the latest desired name and never hold the checkout queue on a rename.
 const pendingNames = new Map<string, string>();
-export function queueOrderRename(channel: TextChannel, order: ServiceOrder): void {
+export function queueOrderRename(
+  channel: TextChannel,
+  order: ServiceOrder,
+): void {
   const desired = channelName(order);
   if (pendingNames.has(channel.id)) {
     pendingNames.set(channel.id, desired);
@@ -341,10 +390,16 @@ export function queueOrderRename(channel: TextChannel, order: ServiceOrder): voi
     pendingNames.delete(channel.id);
   })();
 }
-async function orderChannel(client: Client, order: ServiceOrder): Promise<TextChannel> {
+async function orderChannel(
+  client: Client,
+  order: ServiceOrder,
+): Promise<TextChannel> {
   if (!order.channelId) throw new Error("Order channel missing.");
   const channel = await client.channels.fetch(order.channelId);
-  if (channel?.type !== ChannelType.GuildText || channel.guildId !== config.guildId)
+  if (
+    channel?.type !== ChannelType.GuildText ||
+    channel.guildId !== config.guildId
+  )
     throw new Error("Order channel unavailable.");
   return channel;
 }
@@ -362,7 +417,11 @@ async function editOpening(channel: TextChannel, order: ServiceOrder) {
   }
   order.openingId = (await channel.send(payload)).id;
 }
-async function advanceOnboarding(channel: TextChannel, store: OrderStore, order: ServiceOrder) {
+async function advanceOnboarding(
+  channel: TextChannel,
+  store: OrderStore,
+  order: ServiceOrder,
+) {
   if (
     order.closure ||
     order.status !== "onboarding" ||
@@ -382,13 +441,21 @@ async function advanceOnboarding(channel: TextChannel, store: OrderStore, order:
   });
   order.status = "ready";
   await saveOrders(store);
-  await editOpening(channel, order).catch((e) => console.warn("Order onboarding panel:", e));
+  await editOpening(channel, order).catch((e) =>
+    console.warn("Order onboarding panel:", e),
+  );
   await notifyReady(channel, store, order);
 }
-async function notifyReady(channel: TextChannel, store: OrderStore, order: ServiceOrder) {
+async function notifyReady(
+  channel: TextChannel,
+  store: OrderStore,
+  order: ServiceOrder,
+) {
   if (order.readyMessageId) return;
   order.readyMessageId = (
-    await channel.send(readyPayload(order, serviceConfig.designerRoles[order.service]))
+    await channel.send(
+      readyPayload(order, serviceConfig.designerRoles[order.service]),
+    )
   ).id;
   await saveOrders(store);
 }
@@ -402,7 +469,8 @@ async function createOrder(
   if (reason) throw new Error(reason);
   const guild = i.guild!;
   const previous = Object.values(store.orders).find(
-    (o) => o.owner === i.user.id && o.service === service && o.status !== "closed",
+    (o) =>
+      o.owner === i.user.id && o.service === service && o.status !== "closed",
   );
   if (previous) {
     const old = previous.channelId
@@ -411,9 +479,14 @@ async function createOrder(
           throw e;
         })
       : (await guild.channels.fetch()).find(
-          (c) => c?.type === ChannelType.GuildText && c.topic === `Reimagined order ${previous.id}`,
+          (c) =>
+            c?.type === ChannelType.GuildText &&
+            c.topic === `Reimagined order ${previous.id}`,
         );
-    if (old) throw new Error(`You already have an order for this service: <#${old.id}>.`);
+    if (old)
+      throw new Error(
+        `You already have an order for this service: <#${old.id}>.`,
+      );
     if (previous.payments.length)
       throw new Error(
         "A prior order has payment records. Contact staff before opening a replacement.",
@@ -421,7 +494,9 @@ async function createOrder(
     previous.status = "closed";
     await saveOrders(store);
   }
-  const category = await guild.channels.fetch(serviceConfig.categories[service]);
+  const category = await guild.channels.fetch(
+    serviceConfig.categories[service],
+  );
   const role = await guild.roles.fetch(serviceConfig.designerRoles[service]);
   if (category?.type !== ChannelType.GuildCategory || !role)
     throw new Error("Service category or designer role is unavailable.");
@@ -468,7 +543,10 @@ async function createOrder(
         .map((id) => ({
           id,
           allow: access,
-          deny: [PermissionFlagsBits.SendMessages, PermissionFlagsBits.SendMessagesInThreads],
+          deny: [
+            PermissionFlagsBits.SendMessages,
+            PermissionFlagsBits.SendMessagesInThreads,
+          ],
         })),
       {
         id: i.client.user.id,
@@ -511,7 +589,9 @@ async function createOrder(
       order.status = "closed";
       await saveOrders(store);
     } catch {
-      console.error(`Incomplete order ${order.id}; staff must inspect channel ${channel.id}.`);
+      console.error(
+        `Incomplete order ${order.id}; staff must inspect channel ${channel.id}.`,
+      );
     }
     throw error;
   }
@@ -524,10 +604,12 @@ async function createOrder(
 }
 async function updateDesignerPanel(channel: TextChannel, order: ServiceOrder) {
   if (!order.designerMessageId) return;
-  const msg = await channel.messages.fetch(order.designerMessageId).catch((e) => {
-    if (Number(e.code) === 10008) return null;
-    throw e;
-  });
+  const msg = await channel.messages
+    .fetch(order.designerMessageId)
+    .catch((e) => {
+      if (Number(e.code) === 10008) return null;
+      throw e;
+    });
   if (msg) await msg.edit(designerPayload(order));
 }
 async function claim(
@@ -537,7 +619,9 @@ async function claim(
   channel: TextChannel,
 ) {
   if (!designerAllowed(i, order) || order.owner === i.user.id)
-    throw new Error("Only a designer from this department may claim this order.");
+    throw new Error(
+      "Only a designer from this department may claim this order.",
+    );
   if (order.status !== "ready" || order.designer)
     throw new Error("This order is not available to claim.");
   await channel.permissionOverwrites.edit(i.user.id, {
@@ -572,13 +656,20 @@ async function privateLogChannel(client: Client) {
   if (
     channel?.type !== ChannelType.GuildText ||
     channel.guildId !== config.guildId ||
-    channel.permissionsFor(channel.guild.roles.everyone)?.has(PermissionFlagsBits.ViewChannel) !==
-      false
+    channel
+      .permissionsFor(channel.guild.roles.everyone)
+      ?.has(PermissionFlagsBits.ViewChannel) !== false
   )
-    throw new Error("Order log channel must be a private text channel in this server.");
+    throw new Error(
+      "Order log channel must be a private text channel in this server.",
+    );
   return channel;
 }
-async function logOrder(client: Client, store: OrderStore, order: ServiceOrder) {
+async function logOrder(
+  client: Client,
+  store: OrderStore,
+  order: ServiceOrder,
+) {
   if (order.logMessageId) return;
   if (!order.paidPaymentId || order.status !== "completed" || !order.designer)
     throw new Error("Only completed, verified orders can be logged.");
@@ -595,7 +686,12 @@ async function logOrder(client: Client, store: OrderStore, order: ServiceOrder) 
   const msg =
     old ??
     (await channel.send(
-      orderLogPayload(order, payment, order.designerName || order.designer, order.ownerName),
+      orderLogPayload(
+        order,
+        payment,
+        order.designerName || order.designer,
+        order.ownerName,
+      ),
     ));
   order.logMessageId = msg.id;
   await saveOrders(store);
@@ -613,7 +709,9 @@ async function completeOrder(
   channel: TextChannel,
 ) {
   if (!order.paidPaymentId)
-    throw new Error("The customer's payment must be verified before completing the order.");
+    throw new Error(
+      "The customer's payment must be verified before completing the order.",
+    );
   if (order.status === "closed") throw new Error("This order is closed.");
   if (order.status !== "completed") {
     order.status = "completed";
@@ -628,20 +726,31 @@ async function completeOrder(
   }
   await logOrder(client, store, order);
 }
-function assertCanClose(i: ButtonInteraction | ModalSubmitInteraction, order: ServiceOrder) {
+function assertCanClose(
+  i: ButtonInteraction | ModalSubmitInteraction,
+  order: ServiceOrder,
+) {
   if (
     order.owner === i.user.id ||
     (order.designer ? i.user.id !== order.designer : !employeeAllowed(i, order))
   )
     throw new Error("Only authorized staff can close this order.");
-  if (order.status === "closed") throw new Error("This order is already closed.");
+  if (order.status === "closed")
+    throw new Error("This order is already closed.");
   if (
     order.payments.some(
-      (p) => p.state !== "released" && !(p.state === "paid" && p.closedAt && p.panelDisabled),
+      (p) =>
+        p.state !== "released" &&
+        !(p.state === "paid" && p.closedAt && p.panelDisabled),
     )
   )
-    throw new Error("An outstanding payment must be reconciled before closing.");
-  if (order.paidPaymentId && (order.status !== "completed" || !order.logMessageId))
+    throw new Error(
+      "An outstanding payment must be reconciled before closing.",
+    );
+  if (
+    order.paidPaymentId &&
+    (order.status !== "completed" || !order.logMessageId)
+  )
     throw new Error("Complete and log the paid order before closing.");
 }
 async function closeOrder(
@@ -656,7 +765,9 @@ async function closeOrder(
   if (
     log?.type !== ChannelType.GuildText ||
     log.guildId !== config.guildId ||
-    log.permissionsFor(log.guild.roles.everyone)?.has(PermissionFlagsBits.ViewChannel) !== false
+    log
+      .permissionsFor(log.guild.roles.everyone)
+      ?.has(PermissionFlagsBits.ViewChannel) !== false
   )
     throw new Error(
       "The transcript log channel must exist and be private. The order has been retained.",
@@ -724,7 +835,9 @@ async function closeOrder(
         JSON.stringify(m.components).includes(`**Order #:** ${order.id}\\n`) &&
         JSON.stringify(m.components).includes("## Order Closed"),
     );
-    closure.logMessageId = (existing ?? (await log.send(orderTranscriptPayload(order, true)))).id;
+    closure.logMessageId = (
+      existing ?? (await log.send(orderTranscriptPayload(order, true)))
+    ).id;
     await saveOrders(store);
   }
   if (!closure.dmSent && !closure.dmFailed) {
@@ -750,7 +863,9 @@ async function closeOrder(
       }),
     )
     .catch(console.warn);
-  await channel.delete(`Order ${order.id} closed after transcript preservation`);
+  await channel.delete(
+    `Order ${order.id} closed after transcript preservation`,
+  );
   order.status = "closed";
   await saveOrders(store);
 }
@@ -764,7 +879,9 @@ type PackagePayment = {
 };
 async function packagePayments(): Promise<PackagePayment[]> {
   try {
-    const data = JSON.parse(await readFile(projectPath("data", "packages.json"), "utf8")) as {
+    const data = JSON.parse(
+      await readFile(projectPath("data", "packages.json"), "utf8"),
+    ) as {
       orders?: Record<string, PackagePayment>;
     };
     return Object.values(data.orders ?? {});
@@ -779,13 +896,60 @@ async function preparePayment(
   order: ServiceOrder,
   price: number,
 ): Promise<OrderPayment> {
-  if (!order.designer || ["completed", "closed"].includes(order.status) || order.paidPaymentId)
+  if (
+    !order.designer ||
+    ["completed", "closed"].includes(order.status) ||
+    order.paidPaymentId
+  )
     throw new Error("This order cannot accept another payment.");
-  if (order.payments.some((p) => p.state === "active" || p.state === "preparing"))
-    throw new Error(
-      "An existing payment is still active. Use its payment buttons or wait for reconciliation.",
-    );
   await privateLogChannel(client); // Fail before collecting funds if the log is unavailable.
+  // A failed price update leaves a durable preparing reservation. Recover it, not a new shirt.
+  const existing = order.payments.find(
+    (p) => p.state === "active" || p.state === "preparing",
+  );
+  if (existing) {
+    if (await verifyPayment(client, store, order))
+      throw new Error(
+        "The customer's existing payment has been verified. Do not charge again.",
+      );
+    if (
+      existing.state === "active" &&
+      !existing.closedAt &&
+      Date.parse(existing.expiresAt) > Date.now()
+    ) {
+      if (existing.price !== price)
+        throw new Error(
+          `A payment for ${existing.price} R$ is already active. Use its buttons or wait for expiration.`,
+        );
+      return existing; // publishPaymentPanel recovers a missing panel without creating a new charge.
+    }
+    if (
+      existing.state === "preparing" &&
+      !existing.closedAt &&
+      existing.price === price &&
+      Date.parse(existing.expiresAt) > Date.now()
+    ) {
+      return withShirtReservation(async () => {
+        await updateShirtPrice(existing.assetId, existing.charged);
+        existing.state = "active";
+        existing.expiresAt = new Date(Date.now() + 3600000).toISOString();
+        await saveOrders(store);
+        return existing;
+      });
+    }
+    // Retire and verify the old shirt before permitting a different price. The old reservation
+    // stays blocked across both systems for the reconciliation grace period.
+    await stopPayment(client, store, order, existing);
+    existing.state = "retired";
+    await saveOrders(store);
+    if (await verifyPayment(client, store, order))
+      throw new Error(
+        "The customer's existing payment has been verified. Do not charge again.",
+      );
+  }
+  // Reconcile other retired reservations before starting a new charge.
+  if (await verifyPayment(client, store, order))
+    throw new Error("The customer has already paid. Do not charge again.");
   return withShirtReservation(async () => {
     const old = await packagePayments();
     const reserved = new Set(
@@ -794,8 +958,12 @@ async function preparePayment(
       ),
     );
     for (const payment of old)
-      if (payment.assetId && packageShirtReserved(payment)) reserved.add(payment.assetId);
-    const candidates = freeRotationShirts(serviceConfig.paymentShirtUrls, reserved);
+      if (payment.assetId && packageShirtReserved(payment))
+        reserved.add(payment.assetId);
+    const candidates = freeRotationShirts(
+      serviceConfig.paymentShirtUrls,
+      reserved,
+    );
     if (!candidates.length)
       throw new Error(
         "No rotation shirts are available. Wait for an existing package or order payment to finish.",
@@ -829,7 +997,11 @@ async function preparePayment(
     return payment;
   });
 }
-async function findPaymentPanel(channel: TextChannel, order: ServiceOrder, payment: OrderPayment) {
+async function findPaymentPanel(
+  channel: TextChannel,
+  order: ServiceOrder,
+  payment: OrderPayment,
+) {
   if (payment.messageId)
     return channel.messages.fetch(payment.messageId).catch((e) => {
       if (Number(e.code) === 10008) return null;
@@ -839,7 +1011,9 @@ async function findPaymentPanel(channel: TextChannel, order: ServiceOrder, payme
     (await channel.messages.fetch({ limit: 100 })).find(
       (m) =>
         m.author.id === channel.client.user?.id &&
-        JSON.stringify(m.components).includes(`rd:order:paid:${order.id}:${payment.id}`),
+        JSON.stringify(m.components).includes(
+          `rd:order:paid:${order.id}:${payment.id}`,
+        ),
     ) ?? null
   );
 }
@@ -877,26 +1051,42 @@ async function stopPayment(
       if (Number(e.code) === 10003) return null;
       throw e;
     });
-    const msg = channel ? await findPaymentPanel(channel, order, payment) : null;
+    const msg = channel
+      ? await findPaymentPanel(channel, order, payment)
+      : null;
     if (msg) await msg.edit(paymentPayload(order, payment));
     payment.panelDisabled = true;
     await saveOrders(store);
   }
 }
-async function notifyPayment(client: Client, store: OrderStore, order: ServiceOrder) {
-  if (!order.paidPaymentId || order.paymentConfirmedMessageId || order.status === "closed") return;
+async function notifyPayment(
+  client: Client,
+  store: OrderStore,
+  order: ServiceOrder,
+) {
+  if (
+    !order.paidPaymentId ||
+    order.paymentConfirmedMessageId ||
+    order.status === "closed"
+  )
+    return;
   const channel = await orderChannel(client, order);
   const msg = await channel.send(paymentConfirmedPayload(order));
   order.paymentConfirmedMessageId = msg.id;
   await saveOrders(store);
 }
-async function checkPayment(store: OrderStore, payment: OrderPayment): Promise<string | undefined> {
+async function checkPayment(
+  store: OrderStore,
+  payment: OrderPayment,
+): Promise<string | undefined> {
   if (payment.transactionId) return payment.transactionId;
   const used = new Set([
     ...Object.values(store.orders).flatMap((o) =>
       o.payments.flatMap((p) => (p.transactionId ? [p.transactionId] : [])),
     ),
-    ...(await packagePayments()).flatMap((p) => (p.transactionId ? [p.transactionId] : [])),
+    ...(await packagePayments()).flatMap((p) =>
+      p.transactionId ? [p.transactionId] : [],
+    ),
   ]);
   return findSale({
     assetId: payment.assetId,
@@ -905,7 +1095,9 @@ async function checkPayment(store: OrderStore, payment: OrderPayment): Promise<s
     start: payment.createdAt,
     end:
       payment.closedAt ??
-      new Date(Math.min(Date.now(), Date.parse(payment.expiresAt))).toISOString(),
+      new Date(
+        Math.min(Date.now(), Date.parse(payment.expiresAt)),
+      ).toISOString(),
     used,
   });
 }
@@ -940,7 +1132,10 @@ async function recordPayment(
     console.error("Order paid shirt still reserved:", e),
   );
   for (const other of order.payments)
-    if (other.id !== payment.id && ["active", "preparing"].includes(other.state)) {
+    if (
+      other.id !== payment.id &&
+      ["active", "preparing"].includes(other.state)
+    ) {
       await stopPayment(client, store, order, other).catch(console.error);
       other.state = "retired";
       await saveOrders(store);
@@ -992,7 +1187,9 @@ export async function handleOrderInteraction(i: Interaction): Promise<void> {
     const service = i.options.getString("service", true);
     const status = i.options.getString("status", true) as ServiceStatus;
     if (!isService(service) || !statusNames.includes(status)) {
-      await i.reply(ephemeralContainerReply({ body: "Invalid service or status." }));
+      await i.reply(
+        ephemeralContainerReply({ body: "Invalid service or status." }),
+      );
       return;
     }
     await i.deferReply({ flags: MessageFlags.Ephemeral });
@@ -1070,7 +1267,10 @@ export async function handleOrderInteraction(i: Interaction): Promise<void> {
         console.error("Order form:", error);
         await i.editReply(
           ephemeralContainerEdit({
-            body: error instanceof Error ? error.message : "Unable to save onboarding.",
+            body:
+              error instanceof Error
+                ? error.message
+                : "Unable to save onboarding.",
           }),
         );
       }
@@ -1117,7 +1317,8 @@ export async function handleOrderInteraction(i: Interaction): Promise<void> {
   if (action === "close") {
     const order = (await loadOrders()).orders[id];
     try {
-      if (!order || order.channelId !== i.channelId) throw new Error("This order is unavailable.");
+      if (!order || order.channelId !== i.channelId)
+        throw new Error("This order is unavailable.");
       assertCanClose(i, order);
       if (!order.closure) {
         await i.showModal(
@@ -1125,7 +1326,12 @@ export async function handleOrderInteraction(i: Interaction): Promise<void> {
             .setCustomId(`${prefix}closeform:${id}`)
             .setTitle("Close Order")
             .addComponents(
-              modalField("reason", "Reason for closure", TextInputStyle.Paragraph, 500),
+              modalField(
+                "reason",
+                "Reason for closure",
+                TextInputStyle.Paragraph,
+                500,
+              ),
             ),
         );
         return;
@@ -1133,7 +1339,8 @@ export async function handleOrderInteraction(i: Interaction): Promise<void> {
     } catch (error) {
       await i.reply(
         ephemeralContainerReply({
-          body: error instanceof Error ? error.message : "Unable to close order.",
+          body:
+            error instanceof Error ? error.message : "Unable to close order.",
         }),
       );
       return;
@@ -1144,7 +1351,11 @@ export async function handleOrderInteraction(i: Interaction): Promise<void> {
     try {
       const store = await loadOrders();
       const order = store.orders[id];
-      if (!order || order.channelId !== i.channelId || order.status === "closed")
+      if (
+        !order ||
+        order.channelId !== i.channelId ||
+        order.status === "closed"
+      )
         throw new Error("This order is unavailable.");
       if (order.closure && action !== "close")
         throw new Error("This order is closing. Retry Close if needed.");
@@ -1169,29 +1380,45 @@ export async function handleOrderInteraction(i: Interaction): Promise<void> {
         return;
       } else if (action === "paid" || action === "swap") {
         if (i.user.id !== order.owner)
-          throw new Error("Only the customer can verify or swap the payment item.");
+          throw new Error(
+            "Only the customer can verify or swap the payment item.",
+          );
         const payment = order.payments.find((p) => p.id === value);
         if (!payment) throw new Error("Payment reservation not found.");
-        if (await verifyPayment(i.client, store, order)) response = "Payment verified.";
+        if (await verifyPayment(i.client, store, order))
+          response = "Payment verified.";
         else if (action === "paid")
           response =
             "No matching Roblox sale yet. If you have paid, allow time for the transaction to appear and try again. Do not pay twice.";
         else {
-          if (payment.state !== "active" || Date.parse(payment.expiresAt) <= Date.now())
-            throw new Error("This payment is no longer active. Contact your designer.");
+          if (
+            payment.state !== "active" ||
+            Date.parse(payment.expiresAt) <= Date.now()
+          )
+            throw new Error(
+              "This payment is no longer active. Contact your designer.",
+            );
           await stopPayment(i.client, store, order, payment);
           payment.state = "retired";
           await saveOrders(store);
           if (await verifyPayment(i.client, store, order))
             response = "Payment verified on the previous item.";
           else {
-            const replacement = await preparePayment(i.client, store, order, payment.price);
+            const replacement = await preparePayment(
+              i.client,
+              store,
+              order,
+              payment.price,
+            );
             await publishPaymentPanel(channel, store, order, replacement);
-            response = "A replacement item has been posted. Do not use the old link.";
+            response =
+              "A replacement item has been posted. Do not use the old link.";
           }
         }
         if (i.message.author.id === i.client.user.id)
-          await i.message.edit(paymentPayload(order, payment)).catch(console.warn);
+          await i.message
+            .edit(paymentPayload(order, payment))
+            .catch(console.warn);
       } else {
         if (order.designer !== i.user.id)
           throw new Error("Only the assigned designer can use these controls.");
@@ -1203,7 +1430,10 @@ export async function handleOrderInteraction(i: Interaction): Promise<void> {
             await completeOrder(i.client, store, order, channel);
             response = "Order completed and logged.";
           } else {
-            if (order.status === "completed" || !["started", "hold", "payment"].includes(value))
+            if (
+              order.status === "completed" ||
+              !["started", "hold", "payment"].includes(value)
+            )
               throw new Error("Invalid order status change.");
             order.status = value as "started" | "hold" | "payment";
             await saveOrders(store);
@@ -1221,7 +1451,8 @@ export async function handleOrderInteraction(i: Interaction): Promise<void> {
       console.error("Order interaction:", error);
       await i.editReply(
         ephemeralContainerEdit({
-          body: error instanceof Error ? error.message : "Unable to process order.",
+          body:
+            error instanceof Error ? error.message : "Unable to process order.",
         }),
       );
     }
@@ -1234,10 +1465,13 @@ export async function handleOrderMessage(
   readOrders: typeof loadOrders = loadOrders,
 ): Promise<boolean> {
   if (message.author.bot || message.guildId !== config.guildId) return false;
-  const command = /^-(pr|completed)(?:\s+([\s\S]+))?$/i.exec(message.content.trim());
+  const command = /^-(pr|completed)(?:\s+([\s\S]+))?$/i.exec(
+    message.content.trim(),
+  );
   const image = message.attachments.some(
     (a) =>
-      a.contentType?.startsWith("image/") || /\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(a.name ?? ""),
+      a.contentType?.startsWith("image/") ||
+      /\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(a.name ?? ""),
   );
   if (!command && !image) return false;
   // Image processing remains serialized with other order writes.
@@ -1265,7 +1499,9 @@ export async function handleOrderMessage(
   }
   const action = command[1]?.toLowerCase() === "completed" ? "completed" : "pr";
   if (!message.channel.isSendable()) {
-    console.warn(`Order command -${action}: cannot send in ${message.channelId}`);
+    console.warn(
+      `Order command -${action}: cannot send in ${message.channelId}`,
+    );
     return true;
   }
   const reply = (body: string) =>
@@ -1280,7 +1516,9 @@ export async function handleOrderMessage(
     const reference = Object.values(initial.orders).find(
       (o) => o.threadId === message.channelId && o.status !== "closed",
     );
-    console.warn(`Order command -${action}: no active order for channel ${message.channelId}`);
+    console.warn(
+      `Order command -${action}: no active order for channel ${message.channelId}`,
+    );
     await reply(
       reference?.channelId
         ? `Use this command in the main order channel <#${reference.channelId}>, not the References thread.`
@@ -1300,9 +1538,13 @@ export async function handleOrderMessage(
   const amount = (command[2] ?? "").trim();
   if (
     action === "pr" &&
-    (!/^\d+$/.test(amount) || Number(amount) < minimumPackagePrice || Number(amount) > 100000000)
+    (!/^\d+$/.test(amount) ||
+      Number(amount) < minimumPackagePrice ||
+      Number(amount) > 100000000)
   ) {
-    await reply(`Usage: -pr <whole Robux amount of at least ${minimumPackagePrice}>`);
+    await reply(
+      `Usage: -pr <whole Robux amount of at least ${minimumPackagePrice}>`,
+    );
     return true;
   }
   if (runningOrderCommands.has(existing.id)) {
@@ -1337,18 +1579,28 @@ export async function handleOrderMessage(
         if (action === "completed") {
           await completeOrder(message.client, store, order, channel);
         } else {
-          const payment = await preparePayment(message.client, store, order, Number(amount));
+          const payment = await preparePayment(
+            message.client,
+            store,
+            order,
+            Number(amount),
+          );
           await publishPaymentPanel(channel, store, order, payment);
           queueOrderRename(channel, order);
           await updateDesignerPanel(channel, order).catch(console.warn);
         }
-        console.log(`Order command -${action}: completed for order ${order.id}`);
+        console.log(
+          `Order command -${action}: completed for order ${order.id}`,
+        );
       });
       await message.delete().catch(console.warn);
       await progress.delete().catch(() => undefined);
     } catch (error) {
-      console.error(`Order command -${action} failed for ${existing.id}: ${errorCode(error)}`);
-      const body = error instanceof Error ? error.message : "Unable to process command.";
+      console.error(
+        `Order command -${action} failed for ${existing.id}: ${errorCode(error)}`,
+      );
+      const body =
+        error instanceof Error ? error.message : "Unable to process command.";
       await progress.edit(notice("Order", body)).catch(async () => {
         await reply(body);
       });
@@ -1371,14 +1623,22 @@ export function startOrderMaintenance(client: Client): void {
           try {
             if (order.status === "ready" && !order.readyMessageId)
               await (async () =>
-                notifyReady(await orderChannel(client, order), store, order))().catch(
-                console.error,
-              );
-            if (order.status === "onboarding" && order.confirmed && order.referenceReceived)
+                notifyReady(
+                  await orderChannel(client, order),
+                  store,
+                  order,
+                ))().catch(console.error);
+            if (
+              order.status === "onboarding" &&
+              order.confirmed &&
+              order.referenceReceived
+            )
               await (async () =>
-                advanceOnboarding(await orderChannel(client, order), store, order))().catch(
-                console.error,
-              );
+                advanceOnboarding(
+                  await orderChannel(client, order),
+                  store,
+                  order,
+                ))().catch(console.error);
             if (
               order.designer &&
               !order.designerMessageId &&
@@ -1407,9 +1667,13 @@ export function startOrderMaintenance(client: Client): void {
                 !order.paidPaymentId &&
                 Date.parse(payment.expiresAt) > Date.now()
               )
-                await publishPaymentPanel(await orderChannel(client, order), store, order, payment);
+                await publishPaymentPanel(
+                  await orderChannel(client, order),
+                  store,
+                  order,
+                  payment,
+                );
               if (
-                payment.state === "preparing" ||
                 Date.parse(payment.expiresAt) <= Date.now() ||
                 payment.state === "retired"
               ) {
@@ -1417,7 +1681,8 @@ export function startOrderMaintenance(client: Client): void {
                 payment.state = "retired";
                 await saveOrders(store);
                 const sale = await checkPayment(store, payment);
-                if (sale) await recordPayment(client, store, order, payment, sale);
+                if (sale)
+                  await recordPayment(client, store, order, payment, sale);
                 else if (
                   payment.closedAt &&
                   payment.panelDisabled &&

@@ -79,10 +79,13 @@ import {
   syncStatusIcons,
 } from "./commerce/orders.js";
 
-const token = process.env.DISCORD_TOKEN?.trim() || process.env.BOT_TOKEN?.trim();
+const token =
+  process.env.DISCORD_TOKEN?.trim() || process.env.BOT_TOKEN?.trim();
 
 if (!token) {
-  console.error("Missing DISCORD_TOKEN. Add it to a .env file in the project root.");
+  console.error(
+    "Missing DISCORD_TOKEN. Add it to a .env file in the project root.",
+  );
   process.exit(1);
 }
 
@@ -104,7 +107,10 @@ const client = new Client({
 let emojis: EmojiMap = {};
 
 /** Run one startup job without preventing the remaining jobs from starting. */
-async function startupTask(name: string, task: () => Promise<void>): Promise<void> {
+async function startupTask(
+  name: string,
+  task: () => Promise<void>,
+): Promise<void> {
   const started = Date.now();
   debugEvent("startup", "task_started", { phase: name });
   try {
@@ -126,7 +132,9 @@ async function startupTask(name: string, task: () => Promise<void>): Promise<voi
 async function fetchPanelChannel(readyClient: Client, channelId: string) {
   const channel = await readyClient.channels.fetch(channelId);
   if (!channel || channel.type !== ChannelType.GuildText) {
-    throw new Error(`Channel ${channelId} is missing or is not a text channel.`);
+    throw new Error(
+      `Channel ${channelId} is missing or is not a text channel.`,
+    );
   }
   return channel;
 }
@@ -135,7 +143,8 @@ async function fetchPanelChannel(readyClient: Client, channelId: string) {
 async function refreshSavedPanel(
   readyClient: Client,
   channelId: string,
-  stateKey: "dashboardMessageId" | "verificationMessageId" | "affiliatesMessageId",
+  stateKey:
+    "dashboardMessageId" | "verificationMessageId" | "affiliatesMessageId",
   refresh: (
     channel: GuildTextBasedChannel,
     emojis: EmojiMap,
@@ -151,7 +160,9 @@ async function refreshSavedPanel(
   const state = await loadState();
   const message = await refresh(channel, emojis, state[stateKey]);
   await updateState((current) => ({ ...current, [stateKey]: message.id }));
-  console.log(`Panel ready in #${channel.name} (${channel.id}), message ${message.id}`);
+  console.log(
+    `Panel ready in #${channel.name} (${channel.id}), message ${message.id}`,
+  );
 }
 
 // Startup: restore state, sync emojis, verify destinations, and refresh panels.
@@ -169,7 +180,7 @@ client.once(Events.ClientReady, async (readyClient) => {
     ],
   });
   console.log(
-    `Logged in as ${readyClient.user.tag} (${readyClient.user.id}) | RD services and orders v12 | PID ${process.pid}`,
+    `Logged in as ${readyClient.user.tag} (${readyClient.user.id}) | RD services and orders v13 | PID ${process.pid}`,
   );
 
   console.log(`Configured guild: ${config.guildId}`);
@@ -179,7 +190,9 @@ client.once(Events.ClientReady, async (readyClient) => {
     `Prefix commands enabled: ${client.options.intents.has(GatewayIntentBits.MessageContent)}`,
   );
   console.log(`Funds role: ${config.commands.fundsRole || "NOT CONFIGURED"}`);
-  console.log(`Listing channels: ${JSON.stringify(config.packages.listingChannels)}`);
+  console.log(
+    `Listing channels: ${JSON.stringify(config.packages.listingChannels)}`,
+  );
   if (!readyClient.guilds.cache.has(config.guildId)) {
     console.warn(
       `Configured guild ${config.guildId} is not in the bot's guild cache. Check that the bot is in this server and that DISCORD_TOKEN belongs to the correct application.`,
@@ -236,14 +249,19 @@ client.once(Events.ClientReady, async (readyClient) => {
     );
   });
   await startupTask("Package request panel", async () => {
-    const channel = await fetchPanelChannel(readyClient, config.packages.requestPanelChannel);
+    const channel = await fetchPanelChannel(
+      readyClient,
+      config.packages.requestPanelChannel,
+    );
     if (channel.guildId !== config.guildId) {
       throw new Error(
         `Channel ${channel.id} belongs to server ${channel.guildId}, not ${config.guildId}.`,
       );
     }
     await publishPackageRequestPanel(readyClient);
-    console.log(`Package request panel ready in #${channel.name} (${channel.id})`);
+    console.log(
+      `Package request panel ready in #${channel.name} (${channel.id})`,
+    );
   });
   await startupTask("Affiliates panel", async () => {
     await refreshSavedPanel(
@@ -262,7 +280,9 @@ client.once(Events.ClientReady, async (readyClient) => {
     console.log("Registered /embed, /tax, /funds, /credit and /servicestatus");
   });
 
-  await startupTask("Package log channel", () => checkPackageLogChannel(readyClient));
+  await startupTask("Package log channel", () =>
+    checkPackageLogChannel(readyClient),
+  );
   startPackageMaintenance(readyClient);
   startOrderMaintenance(readyClient);
 
@@ -288,7 +308,11 @@ client.on(Events.GuildMemberAdd, async (member) => {
 // Message commands: support ticket controls and utility prefix commands.
 client.on(Events.MessageCreate, (message) => {
   if (message.author.bot || message.guildId !== config.guildId) return;
-  if (/^-(mc|tax|funds|pr|completed|add|remove|rename|cr)(?:\s|$)/i.test(message.content.trim())) {
+  if (
+    /^-(mc|tax|funds|pr|completed|add|remove|rename|cr)(?:\s|$)/i.test(
+      message.content.trim(),
+    )
+  ) {
     console.log(
       `Prefix command received: ${message.content.trim().split(/\s+/)[0]} in ${message.channelId}`,
     );
@@ -308,7 +332,9 @@ client.on(Events.MessageCreate, (message) => {
     console.error("Prefix command:", formatError(error));
     if (message.channel.isSendable())
       await message.channel
-        .send("Unable to run that command. Check the bot's channel permissions and terminal logs.")
+        .send(
+          "Unable to run that command. Check the bot's channel permissions and terminal logs.",
+        )
         .catch(() => undefined);
   });
 });
@@ -325,7 +351,10 @@ client.on(Events.InteractionCreate, async (interaction) => {
   )
     return;
   handledInteractions.add(interaction.id);
-  const cleanup = setTimeout(() => handledInteractions.delete(interaction.id), 15 * 60 * 1000);
+  const cleanup = setTimeout(
+    () => handledInteractions.delete(interaction.id),
+    15 * 60 * 1000,
+  );
   cleanup.unref();
   const route = interaction.isChatInputCommand()
     ? interaction.commandName
@@ -334,7 +363,10 @@ client.on(Events.InteractionCreate, async (interaction) => {
       : interaction.type;
   const receivedAt = Date.now();
   try {
-    if (cookieInteraction && (interaction.isButton() || interaction.isModalSubmit())) {
+    if (
+      cookieInteraction &&
+      (interaction.isButton() || interaction.isModalSubmit())
+    ) {
       await handleRobloxCookieInteraction(interaction);
       return;
     }
@@ -365,7 +397,10 @@ client.on(Events.InteractionCreate, async (interaction) => {
       await handleButton(interaction);
       return;
     }
-    if (interaction.isStringSelectMenu() && interaction.customId === dashboardIds.index) {
+    if (
+      interaction.isStringSelectMenu() &&
+      interaction.customId === dashboardIds.index
+    ) {
       await handleInformationIndex(interaction);
     }
   } catch (error) {
@@ -383,7 +418,9 @@ client.on(Events.InteractionCreate, async (interaction) => {
     }
     if (!interaction.isRepliable()) return;
     if (code === 10008) {
-      console.warn(`Interaction message no longer exists: ${route}. No second reply attempted.`);
+      console.warn(
+        `Interaction message no longer exists: ${route}. No second reply attempted.`,
+      );
       return;
     }
     try {
@@ -408,7 +445,10 @@ client.on(Events.InteractionCreate, async (interaction) => {
           `Cannot edit a removed interaction message: ${route}. Original error: ${formatError(error)}`,
         );
       } else {
-        console.error("Unable to send interaction error response:", formatError(replyError));
+        console.error(
+          "Unable to send interaction error response:",
+          formatError(replyError),
+        );
       }
     }
   }
@@ -439,7 +479,9 @@ async function handleButton(interaction: ButtonInteraction): Promise<void> {
 }
 
 /** Show the selected information document from the dashboard menu. */
-async function handleInformationIndex(interaction: StringSelectMenuInteraction): Promise<void> {
+async function handleInformationIndex(
+  interaction: StringSelectMenuInteraction,
+): Promise<void> {
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   const selected = interaction.values[0];
   const key = selected as keyof typeof informationIndex;
@@ -454,7 +496,9 @@ async function handleInformationIndex(interaction: StringSelectMenuInteraction):
   } else {
     const document = policyDocuments[key as keyof typeof policyDocuments];
     const icon = emojiMention(emojis[item.emoji]);
-    const body = icon ? document.body.replace(/^# /, `# ${icon} `) : document.body;
+    const body = icon
+      ? document.body.replace(/^# /, `# ${icon} `)
+      : document.body;
     await interaction.editReply(ephemeralContainerEdit({ body }));
   }
   await resetDashboardSelect(interaction.message, emojis).catch((error) =>
