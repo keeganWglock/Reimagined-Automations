@@ -31,6 +31,7 @@ import {
   type Interaction,
   type ModalSubmitInteraction,
 } from "discord.js";
+import { appendFooter, footerFile } from "../core/branding.js";
 import { config } from "../core/config.js";
 import { debugEvent } from "../core/debug.js";
 import { projectPath } from "../core/state.js";
@@ -191,9 +192,11 @@ export function robloxCookieErrorPayload() {
           .setStyle(ButtonStyle.Primary),
       ),
     );
+  appendFooter(container);
   return {
     flags: [MessageFlags.IsComponentsV2] as const,
     components: [container],
+    files: [footerFile()],
   };
 }
 

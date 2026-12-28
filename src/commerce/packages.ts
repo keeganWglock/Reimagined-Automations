@@ -16,7 +16,7 @@ import {
 } from "node:fs/promises";
 import { createWriteStream } from "node:fs";
 import path from "node:path";
-import { Readable } from "node:stream";
+import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import {
   AttachmentBuilder,
@@ -49,6 +49,7 @@ import {
   type ModalSubmitInteraction,
 } from "discord.js";
 import { config } from "../core/config.js";
+import { appendFooter, artwork, artworkFile, footerFile } from "../core/branding.js";
 import { emojiMention, type AppEmoji } from "../core/emojis.js";
 import {
   createVerificationSession,
@@ -67,7 +68,7 @@ import {
 } from "./roblox.js";
 import { hasExternalDataDirectory, projectPath } from "../core/state.js";
 import { debugEvent, errorCode } from "../core/debug.js";
-import { ephemeralContainerEdit } from "../core/ui.js";
+import { ephemeralContainerEdit, ephemeralContainerReply } from "../core/ui.js";
 import {
   reservedOrderShirtIds,
   usedOrderTransactionIds,
@@ -101,6 +102,9 @@ type PackageRecord = {
   reviewMessageId?: string;
   listingMessageId?: string;
   listingThreadId?: string;
+  paused?: boolean;
+  listingDirty?: boolean;
+  packerRoleSeen?: boolean;
 };
 
 // Checkout state; status transitions control payment reconciliation and delivery.
@@ -127,6 +131,8 @@ type PackageOrder = {
     | "preparing"
     | "retired";
   amount: number;
+  packagePrice?: number;
+  packageTitle?: string;
   shirtUrl?: string;
   receipt?: string;
   assetId?: string;
@@ -189,6 +195,7 @@ type PurchaseSession = {
   orderId?: string;
   accountRobloxId?: string;
   confirmedRobloxId?: string;
+  quotedPrice?: number;
   dockSessionId?: string;
   dockVerifyUrl?: string;
 };
@@ -282,40 +289,23 @@ export async function publishPackageRequestPanel(
   }
 
   const panel = await readJson<RequestPanel>(panelPath);
-  const container = new ContainerBuilder()
-    .clearAccentColor()
-    .addTextDisplayComponents(
-      new TextDisplayBuilder().setContent(`## ${panel.title}\n${panel.body}`),
-    )
-    .addActionRowComponents(
-      new ActionRowBuilder<ButtonBuilder>().addComponents(
-        new ButtonBuilder()
-          .setCustomId("pkg:request")
-          .setLabel(panel.buttonLabel)
-          .setStyle(ButtonStyle.Primary),
-      ),
-    );
+  const container = new ContainerBuilder().clearAccentColor()
+    .addMediaGalleryComponents(artwork(config.assets.packagesBanner))
+    .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Large))
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent("# Packer Submit\nSubmit your finished packages for review. Approved packages stay on sale until you pause the listing or are removed from the packer team. If a submission is denied, you will receive a reason. Contact a creative supervisor with any questions.\n\n<:unknown:1585905638498635847> **Packer Fields**\n- Liveries - <#1585453648467595437>\n- Clothing - <#1585453679883067423>\n- Branding (Logos, customizable banners, bundles, etc.) - <#1585453827753250916>\n- Development (Commands, bundles, etc.) - <#1585453802348224522>"))
+    .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small))
+    .addActionRowComponents(new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder().setCustomId("pkg:request").setLabel("Submit Package").setStyle(ButtonStyle.Primary).setEmoji({id:"1585905084712100002"}),
+      new ButtonBuilder().setCustomId("pkg:manage").setLabel("Configure Package").setStyle(ButtonStyle.Secondary).setEmoji({id:"1585905156120387645"}),
+    ));
+  appendFooter(container);
+  const payload = { flags: [MessageFlags.IsComponentsV2] as const, components: [container], files: [artworkFile(config.assets.packagesBanner),footerFile()], allowedMentions:{parse:[] as []} };
 
   let message: Message;
   if (panel.messageId) {
-    const saved = await channel.messages
-      .fetch(panel.messageId)
-      .catch(() => null);
-    message = saved
-      ? await saved.edit({
-          flags: [MessageFlags.IsComponentsV2],
-          components: [container],
-        })
-      : await channel.send({
-          flags: [MessageFlags.IsComponentsV2],
-          components: [container],
-        });
-  } else {
-    message = await channel.send({
-      flags: [MessageFlags.IsComponentsV2],
-      components: [container],
-    });
-  }
+    const saved = await channel.messages.fetch(panel.messageId).catch(() => null);
+    message = saved ? await saved.edit({...payload,attachments:[]}) : await channel.send(payload);
+  } else message = await channel.send(payload);
 
   await writeJson(panelPath, { ...panel, messageId: message.id });
 }
@@ -365,7 +355,8 @@ async function routePackageInteraction(
     await handlePackageModal(interaction);
     return;
   }
-  if (interaction.isButton()) await handlePackageButton(interaction);
+  if (interaction.isButton()) { await handlePackageButton(interaction); return; }
+  if (interaction.isStringSelectMenu() && interaction.customId === "pkg:manage-select") await handleManageSelection(interaction);
 }
 
 /** Route package request, review, checkout, and delivery buttons. */
@@ -375,6 +366,8 @@ async function handlePackageButton(
   const [scope, action, id] = interaction.customId.split(":");
   if (scope !== "pkg") return;
 
+  if (action?.startsWith("manage")) { await handleManageButton(interaction,action,id); return; }
+  if (["request", "continue"].includes(action ?? "") && !packerAccessAllowed(interaction)) return ephemeralMessage(interaction,"Only current packers can submit packages.");
   if (action === "request") {
     await interaction.showModal(buildRequestModal());
     return;
@@ -442,6 +435,87 @@ async function handlePackageButton(
       );
       return;
     }
+    // A fresh listing click can recover a durable payment after a restart or
+    // a dismissed ephemeral message. Never ask a buyer to pay for it twice.
+    const savedOrders = Object.values((await loadStore()).orders);
+    const saved = savedOrders
+      .filter((order) =>
+        packageCheckoutConflict(order, interaction.user.id, record.id, false),
+      )
+      .sort(
+        (a, b) =>
+          Number(b.status !== "retired") - Number(a.status !== "retired") ||
+          Date.parse(b.createdAt) - Date.parse(a.createdAt),
+      )[0];
+    if (saved) {
+      if (
+        saved.payment !== "roblox" ||
+        saved.status === "sending" ||
+        saved.status === "pending-review" ||
+        saved.status === "delivery-pending" ||
+        (saved.status === "paid" && !saved.transactionId) ||
+        !saved.assetId ||
+        !saved.robloxId ||
+        !saved.expiresAt
+      ) {
+        return ephemeralMessage(
+          interaction,
+          "An earlier checkout for this package is awaiting processing. Contact management with order " +
+            saved.id +
+            ". Do not purchase again.",
+        );
+      }
+      // Shirt swaps can share a checkout key. Give this particular saved order
+      // a unique key if necessary, so a recovered button cannot target its sibling.
+      if (
+        !saved.checkoutKey ||
+        savedOrders.some(
+          (order) =>
+            order.id !== saved.id && order.checkoutKey === saved.checkoutKey,
+        )
+      ) {
+        saved.checkoutKey = randomBytes(6).toString("hex");
+        await updateStore((current) => {
+          current.orders[saved.id] = saved;
+          return current;
+        });
+      }
+      const key = saved.checkoutKey;
+      purchases.set(interaction.user.id, {
+        packageId: saved.packageId,
+        key,
+        kind: saved.gift ? "gift" : "personal",
+        recipientId: saved.recipientId,
+        orderId: saved.id,
+        confirmedRobloxId: saved.robloxId,
+      });
+      const buttons = [
+        new ButtonBuilder()
+          .setCustomId(`pkg:paid:${key}`)
+          .setLabel("I've Paid")
+          .setStyle(ButtonStyle.Success),
+      ];
+      const canResume =
+        ["preparing", "awaiting-payment"].includes(saved.status) &&
+        !saved.shirtClosed &&
+        Date.parse(saved.expiresAt) > Date.now();
+      if (canResume)
+        buttons.unshift(
+          new ButtonBuilder()
+            .setCustomId(`pkg:method-roblox:${key}`)
+            .setLabel("Resume Payment")
+            .setStyle(ButtonStyle.Secondary),
+        );
+      await interaction.reply(
+        ephemeralContainerReply({
+          title: "Existing Package Checkout",
+          body: `You have a saved checkout for **${record.title}** (${saved.amount} R$). If you have already purchased the shirt, press **I've Paid**. ${canResume ? "Otherwise, resume the same payment." : "Do not purchase another shirt; contact management if verification fails."}`,
+          buttons,
+        }),
+      );
+      return;
+    }
+    if (record.paused || record.listingDirty) return ephemeralMessage(interaction,"This package is temporarily unavailable while its listing is paused or updated.");
     if (record.price < minimumPackagePrice) {
       await ephemeralMessage(
         interaction,
@@ -499,12 +573,20 @@ async function handlePackageButton(
     ["method-roblox", "shirt-new", "paid", "back"].includes(action ?? "") &&
     purchases.get(interaction.user.id)?.key !== id
   ) {
-    const saved = Object.values((await loadStore()).orders).find(
-      (order) =>
-        order.checkoutKey === id &&
-        order.buyerId === interaction.user.id &&
-        ["awaiting-payment", "paid"].includes(order.status),
-    );
+    const saved = Object.values((await loadStore()).orders)
+      .filter(
+        (order) =>
+          order.checkoutKey === id &&
+          order.buyerId === interaction.user.id &&
+          ["preparing", "awaiting-payment", "paid", "retired"].includes(
+            order.status,
+          ),
+      )
+      .sort(
+        (a, b) =>
+          Number(b.status !== "retired") - Number(a.status !== "retired") ||
+          Date.parse(b.createdAt) - Date.parse(a.createdAt),
+      )[0];
     if (saved)
       purchases.set(interaction.user.id, {
         packageId: saved.packageId,
@@ -769,6 +851,9 @@ async function handlePackageModal(
   const [scope, action, id] = interaction.customId.split(":");
   if (scope !== "pkg") return;
 
+  if (action?.startsWith("manage-")) { await handleManageModal(interaction,action,id); return; }
+  if (["request-form","details-form"].includes(action ?? "") && !packerAccessAllowed(interaction)) return ephemeralMessage(interaction,"Only current packers can submit packages.");
+
   if (action === "purchase-form") {
     const session = purchases.get(interaction.user.id);
     if (!session || session.key !== id || !session.confirmedRobloxId)
@@ -945,6 +1030,7 @@ async function handlePackageModal(
         showcaseFiles,
         deliveryFiles,
         requestedBy: interaction.user.id,
+        packerRoleSeen: true,
         status: "pending",
         createdAt: new Date().toISOString(),
       };
@@ -1190,7 +1276,7 @@ async function showPaymentMethods(
   session: PurchaseSession,
 ): Promise<void> {
   const record = await getPackage(session.packageId);
-  if (!record || record.status !== "approved")
+  if (!record || record.status !== "approved" || record.paused || record.listingDirty)
     return ephemeralMessage(
       interaction,
       "This package is no longer available.",
@@ -1205,12 +1291,13 @@ async function showPaymentMethods(
       interaction,
       `This package must be priced at least ${minimumPackagePrice} Robux before checkout.`,
     );
+  session.quotedPrice = record.price;
   const balance = (await loadStore()).credits[interaction.user.id] ?? 0;
   const container = new ContainerBuilder()
     .clearAccentColor()
     .addTextDisplayComponents(
       new TextDisplayBuilder().setContent(
-        `## Payment Method\nPlease select how you'd like to pay for **${record.title}**. You may also apply your Robux credits balance towards this payment.`,
+        `## Payment Method\nPlease select how you'd like to pay for **${record.title}** (${record.price} R$). You may also apply your Robux credits balance towards this payment.`,
       ),
     )
     .addActionRowComponents(
@@ -1248,6 +1335,24 @@ function activeOrder(order: Pick<PackageOrder, "status">): boolean {
     "preparing",
     "awaiting-payment",
   ].includes(order.status);
+}
+
+/** Only an unresolved checkout for this listing blocks another purchase.
+ * Shirt reservations remain independent and continue to protect the entire pool.
+ */
+export function packageCheckoutConflict(
+  order: Pick<PackageOrder, "packageId" | "buyerId" | "status">,
+  buyerId: string,
+  packageId: string,
+  singular: boolean,
+): boolean {
+  return (
+    order.packageId === packageId &&
+    (order.buyerId === buyerId || singular) &&
+    (activeOrder(order) ||
+      order.status === "retired" ||
+      order.status === "delivery-pending")
+  );
 }
 
 /** Group checkout failures into stable codes without logging account or API data. */
@@ -1353,6 +1458,7 @@ async function showRobloxPayment(
     );
   }
 
+  if (!session.orderId && (record.paused || record.listingDirty || session.quotedPrice !== record.price)) return ephemeralMessage(interaction,"The listing changed or was paused. Click Purchase again to review the current price.");
   const recipientId = session.recipientId;
   await interaction.deferUpdate();
   let phase = "dock_link";
@@ -1397,24 +1503,37 @@ async function showRobloxPayment(
       if (
         otherOrders.some(
           (order) =>
-            order.buyerId === interaction.user.id && activeOrder(order),
+            packageCheckoutConflict(
+              order,
+              interaction.user.id,
+              record.id,
+              false,
+            ) && !(existing && order.status === "retired"),
         )
       ) {
         throw new Error(
-          "You already have an active payment. Finish it before starting another.",
+          "You already have an active payment for this package. Click Purchase on its listing again to recover it. Do not purchase another shirt.",
         );
       }
 
       let order = existing;
       if (
         existing &&
-        ["paid", "sending", "delivered"].includes(existing.status)
+        [
+          "paid",
+          "sending",
+          "delivered",
+          "delivery-pending",
+          "pending-review",
+        ].includes(existing.status)
       )
         throw new Error("This payment has already been processed.");
       if (
-        existing?.status === "awaiting-payment" &&
-        (Date.parse(existing.expiresAt ?? "") <= Date.now() ||
-          existing.shirtClosed)
+        existing?.status === "retired" ||
+        (existing &&
+          ["preparing", "awaiting-payment"].includes(existing.status) &&
+          (Date.parse(existing.expiresAt ?? "") <= Date.now() ||
+            existing.shirtClosed))
       )
         throw new Error(
           "This payment has expired. If you paid, press I've Paid or open a support ticket. Unpaid reservations are reconciled automatically.",
@@ -1426,6 +1545,18 @@ async function showRobloxPayment(
             "This checkout is missing its payment shirt. Contact management.",
           );
         phase = "retry_price";
+        const sale = await checkOrderSale(existing, store);
+        if (sale) {
+          existing.transactionId = sale;
+          existing.status = "paid";
+          await updateStore((current) => {
+            current.orders[existing.id] = existing;
+            return current;
+          });
+          throw new Error(
+            "Your previous payment was found. Press I've Paid to receive your package. Do not purchase again.",
+          );
+        }
         await updateShirtPrice(existing.assetId, existing.amount);
         existing.status = "awaiting-payment";
         existing.expiresAt = new Date(Date.now() + 3600000).toISOString();
@@ -1496,6 +1627,8 @@ async function showRobloxPayment(
           checkoutKey: session.key,
           id: randomBytes(12).toString("hex"),
           packageId: record.id,
+          packagePrice: record.price,
+          packageTitle: record.title,
           buyerId: interaction.user.id,
           recipientId,
           gift: session.kind === "gift",
@@ -1603,15 +1736,23 @@ async function verifyRobloxPayment(
   if (
     !order ||
     order.buyerId !== interaction.user.id ||
+    order.payment !== "roblox" ||
     !order.assetId ||
     !order.robloxId ||
     !order.expiresAt
   )
     return ephemeralMessage(interaction, "No active Roblox payment found.");
-  if (!["awaiting-payment", "paid"].includes(order.status))
+  if (order.status === "paid" && !order.transactionId)
+    return ephemeralMessage(
+      interaction,
+      "This saved payment requires management review. Do not purchase again.",
+    );
+  if (
+    !["preparing", "awaiting-payment", "paid", "retired"].includes(order.status)
+  )
     return ephemeralMessage(interaction, "This order cannot be claimed again.");
   await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
-  if (order.status === "awaiting-payment") {
+  if (order.status !== "paid") {
     const transactionId = await checkOrderSale(order, store);
     if (!transactionId) {
       debugEvent("package", "sale_pending", {
@@ -1710,7 +1851,7 @@ async function payWithCredits(
   const record = await getPackage(session.packageId);
   if (
     !record ||
-    record.status !== "approved" ||
+    record.status !== "approved" || record.paused || record.listingDirty || session.quotedPrice !== record.price ||
     !session.recipientId ||
     !session.kind ||
     !session.confirmedRobloxId
@@ -1721,11 +1862,13 @@ async function payWithCredits(
     );
   const store = await loadStore();
   if (
-    Object.values(store.orders).some(
-      (order) =>
-        (activeOrder(order) || order.status === "retired") &&
-        (order.buyerId === interaction.user.id ||
-          (record.saleType === "singular" && order.packageId === record.id)),
+    Object.values(store.orders).some((order) =>
+      packageCheckoutConflict(
+        order,
+        interaction.user.id,
+        record.id,
+        record.saleType === "singular",
+      ),
     )
   )
     return ephemeralMessage(
@@ -1751,6 +1894,8 @@ async function payWithCredits(
   const order: PackageOrder = {
     id: randomBytes(7).toString("hex"),
     packageId: record.id,
+    packagePrice: record.price,
+    packageTitle: record.title,
     buyerId: interaction.user.id,
     recipientId: session.recipientId,
     gift: session.kind === "gift",
@@ -2344,6 +2489,178 @@ function addShowcase(container: ContainerBuilder, files: PackageFile[]): void {
   }
 }
 
+/** Never change product details, price, files or listing visibility while an unresolved
+ * buyer still has a payment/delivery claim. Completed sales remain in the ledger. */
+export function packageConfigurationBlocked(orders: Pick<PackageOrder, "packageId" | "status">[], packageId: string): boolean {
+  return orders.some(order => order.packageId === packageId && (activeOrder(order) || order.status === "retired" || order.status === "delivery-pending"));
+}
+function manageablePackage(record: PackageRecord | undefined, owner: string): record is PackageRecord {
+  return !!record && record.requestedBy === owner && record.status === "approved";
+}
+function packerAccessAllowed(i: Interaction): boolean {
+  const required = config.applications.packerAccessRole;
+  if (!required) return true; // Do not invalidate existing packers until the actual role ID is configured.
+  if (!i.inGuild() || !i.member) return false;
+  const roles = i.member.roles;
+  return Array.isArray(roles) ? roles.includes(required) : roles.cache.has(required);
+}
+function managementPayload(record: PackageRecord, blocked = false) {
+  const btn = (action: string, label: string, style = ButtonStyle.Secondary) => new ButtonBuilder().setCustomId(`pkg:${action}:${record.id}`).setLabel(label).setStyle(style).setDisabled(blocked);
+  const c = new ContainerBuilder().clearAccentColor().addTextDisplayComponents(new TextDisplayBuilder().setContent(`## ${notificationTitle(record.title)}\n**Field/Product:** ${record.field} / ${notificationTitle(record.product)}\n**Price:** ${record.price.toLocaleString("en-US")}R$\n**Customizable:** ${record.customizable ? "Yes" : "No"}\n**Status:** ${record.paused ? "Accepted (Paused)" : "Accepted (Active)"}${record.listingDirty ? " — update pending" : ""}${blocked ? "\n\n-# A buyer has an unresolved checkout or delivery. Changes are temporarily locked to protect their purchase." : ""}`)).addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)).addActionRowComponents(new ActionRowBuilder<ButtonBuilder>().addComponents(btn("manage-details", "Edit Details"),btn("manage-showcase", "Replace Showcase"),btn("manage-delivery", "Replace Delivery Files"),btn(record.paused ? "manage-resume" : "manage-pause", record.paused ? "Resume Listing" : "Pause Listing", record.paused ? ButtonStyle.Success : ButtonStyle.Danger))).addActionRowComponents(new ActionRowBuilder<ButtonBuilder>().addComponents(new ButtonBuilder().setCustomId("pkg:manage").setLabel("Back to Packages").setStyle(ButtonStyle.Secondary)));
+  return { flags: MessageFlags.IsComponentsV2 as const, components:[c], allowedMentions:{parse:[] as []} };
+}
+export function packageManagerPage(records: PackageRecord[], page = 0) {
+  const sorted = [...records].sort((a,b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  const pages = Math.max(1,Math.ceil(sorted.length/25));
+  const current = Math.max(0,Math.min(pages-1,Number.isSafeInteger(page) ? page : 0));
+  const c = new ContainerBuilder().clearAccentColor().addTextDisplayComponents(new TextDisplayBuilder().setContent(`## Manage Your Packages\n${sorted.length ? "Select a package below." : "You don't have any approved packages to manage yet."}\n-# ${sorted.filter(r => !r.paused).length} live packages • Page ${current+1} of ${pages}`));
+  if (sorted.length) c.addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)).addActionRowComponents(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(new StringSelectMenuBuilder().setCustomId("pkg:manage-select").setPlaceholder("Select a package to manage").addOptions(sorted.slice(current*25,current*25+25).map(r => ({label:r.title.slice(0,100),value:r.id,description:`${r.paused ? "Paused" : "Live"} • ${r.price.toLocaleString("en-US")}R$`})))));
+  if (pages>1) c.addActionRowComponents(new ActionRowBuilder<ButtonBuilder>().addComponents(new ButtonBuilder().setCustomId(`pkg:manage-page:${Math.max(0,current-1)}`).setLabel("Previous").setStyle(ButtonStyle.Secondary).setDisabled(current===0),new ButtonBuilder().setCustomId(`pkg:manage-page:${current+1}`).setLabel("Next").setStyle(ButtonStyle.Secondary).setDisabled(current===pages-1)));
+  return {flags:MessageFlags.IsComponentsV2 as const,components:[c],allowedMentions:{parse:[] as []}};
+}
+function editDetailsModal(record: PackageRecord) {
+  const field = (id:string,label:string,value:string,style:TextInputStyle,max:number) => new LabelBuilder().setLabel(label).setTextInputComponent(new TextInputBuilder().setCustomId(id).setValue(value.slice(0,max)).setRequired(true).setStyle(style).setMaxLength(max));
+  return new ModalBuilder().setTitle("Edit Package").setCustomId(`pkg:manage-details-form:${record.id}`).addLabelComponents(field("title","Title",record.title,TextInputStyle.Short,100),field("product","Product",record.product,TextInputStyle.Short,100),field("price","Price (tax not included)",String(record.price),TextInputStyle.Short,12),field("description","Description / Contents",record.description,TextInputStyle.Paragraph,2000));
+}
+function replaceFilesModal(record:PackageRecord, kind:"showcase"|"delivery") {
+  const label = kind === "showcase" ? "Showcase Files" : "Delivery Files";
+  return new ModalBuilder().setTitle(`Replace ${label}`).setCustomId(`pkg:manage-${kind}-form:${record.id}`).addLabelComponents(new LabelBuilder().setLabel(label).setDescription("Add 1–10 files. Max 10 MB each; 24 MB combined.").setFileUploadComponent(new FileUploadBuilder().setCustomId("files").setRequired(true).setMinValues(1).setMaxValues(10)));
+}
+async function fetchListingMessage(client:Client, record:PackageRecord) {
+  if (!record.listingMessageId) return undefined;
+  try {
+    const ch = await client.channels.fetch(record.listingThreadId ?? config.packages.listingChannels[record.field]);
+    if (!ch) return undefined;
+    if (!("guildId" in ch) || ch.guildId !== config.guildId || !ch.isTextBased() || !("messages" in ch)) throw new Error("Invalid saved listing channel.");
+    return await ch.messages.fetch(record.listingMessageId);
+  } catch(e) {
+    if ([10003,10008].includes(Number((e as {code?:unknown})?.code))) return undefined;
+    throw e;
+  }
+}
+/** Apply a durable desired listing state. Retried by maintenance after Discord failures. */
+async function syncManagedListing(client: Client, record: PackageRecord) {
+  if (record.status !== "approved" || !record.listingDirty) return;
+  if (record.paused) {
+    if (record.listingThreadId) {
+      try {
+        const ch = await client.channels.fetch(record.listingThreadId);
+        if (ch) {
+          if (!ch.isThread() || ch.guildId !== config.guildId || ch.parentId !== config.packages.listingChannels[record.field]) throw new Error("Invalid saved listing thread.");
+          await ch.delete("Packer paused listing");
+        }
+      } catch(e) { if (![10003,10008].includes(Number((e as {code?:unknown})?.code))) throw e; }
+    } else {
+      const existing = await fetchListingMessage(client,record);
+      if (existing) {
+        if (existing.author.id !== client.user?.id) throw new Error("Saved listing is not a bot message.");
+        await existing.delete();
+      }
+    }
+    record.listingMessageId = undefined;
+    record.listingThreadId = undefined;
+  } else {
+    if (!(await packageFilesAvailable(record))) throw new Error("Package files are missing.");
+    const payload = buildListingPayload(record);
+    const existing = await fetchListingMessage(client,record);
+    if (existing) {
+      if (existing.author.id !== client.user?.id) throw new Error("Saved listing is not a bot message.");
+      await existing.edit({...payload,attachments:[]});
+      if (existing.channel.isThread() && existing.channel.name !== record.title.slice(0,100)) await existing.channel.setName(record.title.slice(0,100));
+    } else {
+      const ch = await client.channels.fetch(config.packages.listingChannels[record.field]);
+      if (!ch || !("guildId" in ch) || ch.guildId !== config.guildId) throw new Error("Listing channel is unavailable.");
+      if (ch.type === ChannelType.GuildForum || ch.type === ChannelType.GuildMedia) {
+        const tag = ch.availableTags.find(t => !t.moderated);
+        if (ch.flags.has(ChannelFlags.RequireTag) && !tag) throw new Error("Forum requires an available tag.");
+        const thread = await ch.threads.create({name:record.title.slice(0,100),message:payload,...(ch.flags.has(ChannelFlags.RequireTag) && tag ? {appliedTags:[tag.id]} : {})});
+        record.listingThreadId = thread.id;
+        record.listingMessageId = thread.id;
+      } else if (ch.isSendable()) {
+        const msg = await ch.send(payload); record.listingMessageId=msg.id; record.listingThreadId=undefined;
+      } else throw new Error("Listing channel cannot receive messages.");
+    }
+  }
+  record.listingDirty = false;
+  await updateStore(store => {store.packages[record.id]=record;return store;});
+}
+async function savePackageConfiguration(i: ButtonInteraction | ModalSubmitInteraction, record:PackageRecord) {
+  record.listingDirty = true;
+  record.packerRoleSeen = true;
+  await updateStore(store => {
+    const previous = store.packages[record.id];
+    if (!previous || previous.status !== "approved" || previous.requestedBy !== i.user.id || packageConfigurationBlocked(Object.values(store.orders),record.id)) throw new Error("Package configuration is no longer available.");
+    for (const order of Object.values(store.orders)) {
+      if (order.packageId !== record.id) continue;
+      order.packageTitle ??= previous.title;
+      order.packagePrice ??= previous.price;
+    }
+    store.packages[record.id]=record;
+    return store;
+  });
+  try { await syncManagedListing(i.client,record); }
+  catch (error) {
+    console.warn(`Package ${record.id}: listing update pending (${errorCode(error)})`);
+    return void await i.editReply("Your package changes are saved. Discord listing synchronization is pending and will retry automatically. Do not resubmit the package.");
+  }
+  await i.editReply(managementPayload(record));
+}
+async function handleManageButton(i:ButtonInteraction, action:string, id?:string) {
+  if (!packerAccessAllowed(i)) return ephemeralMessage(i,"Only current packers can configure packages.");
+  if (action === "manage" || action === "manage-page") {
+    await i.deferReply({flags:MessageFlags.Ephemeral});
+    const records = Object.values((await loadStore()).packages).filter(r => manageablePackage(r,i.user.id));
+    await i.editReply(packageManagerPage(records,Number(id ?? 0)));
+    return;
+  }
+  const store = await loadStore();
+  const record = store.packages[id ?? ""];
+  if (!manageablePackage(record,i.user.id)) return ephemeralMessage(i,"You can only configure your own approved packages.");
+  if (packageConfigurationBlocked(Object.values(store.orders),record.id)) return ephemeralMessage(i,"This package has an unresolved payment or delivery. Wait for it to finish or contact management before changing the listing.");
+  if (action === "manage-details") return void await i.showModal(editDetailsModal(record));
+  if (action === "manage-showcase" || action === "manage-delivery") return void await i.showModal(replaceFilesModal(record,action === "manage-showcase" ? "showcase" : "delivery"));
+  if (action === "manage-pause" || action === "manage-resume") {
+    await i.deferReply({flags:MessageFlags.Ephemeral});
+    if (action === "manage-resume" && !(await packageFilesAvailable(record))) return void await i.editReply("Restore the missing package files before resuming the listing.");
+    record.paused = action === "manage-pause";
+    await savePackageConfiguration(i,record);
+  }
+}
+async function handleManageSelection(i: import("discord.js").StringSelectMenuInteraction) {
+  if (!packerAccessAllowed(i)) return ephemeralMessage(i,"Only current packers can configure packages.");
+  await i.deferUpdate();
+  const store = await loadStore();
+  const record = store.packages[i.values[0] ?? ""];
+  if (!manageablePackage(record,i.user.id)) return void await i.editReply("You can only manage your own approved packages.");
+  await i.editReply(managementPayload(record,packageConfigurationBlocked(Object.values(store.orders),record.id)));
+}
+async function handleManageModal(i:ModalSubmitInteraction, action:string, id?:string) {
+  if (!packerAccessAllowed(i)) return ephemeralMessage(i,"Only current packers can configure packages.");
+  await i.deferReply({flags:MessageFlags.Ephemeral});
+  const store = await loadStore();
+  const record = store.packages[id ?? ""];
+  if (!manageablePackage(record,i.user.id)) return void await i.editReply("You can only configure your own approved packages.");
+  if (packageConfigurationBlocked(Object.values(store.orders),record.id)) return void await i.editReply("A buyer has an unresolved checkout or delivery. No changes were made.");
+  if (action === "manage-details-form") {
+    const title = i.fields.getTextInputValue("title").trim(), product=i.fields.getTextInputValue("product").trim(), description=i.fields.getTextInputValue("description").trim(), price=Number(i.fields.getTextInputValue("price").trim());
+    if (!title || !product || !description || title.length>100 || product.length>100 || description.length>2000 || !Number.isSafeInteger(price) || price<minimumPackagePrice || price>1000000) return void await i.editReply(`Provide valid details and a whole price from ${minimumPackagePrice} to 1,000,000 Robux.`);
+    Object.assign(record,{title,product,description,price});
+  } else if (action === "manage-showcase-form" || action === "manage-delivery-form") {
+    const kind = action === "manage-showcase-form" ? "showcase" : "delivery";
+    const uploads = [...i.fields.getUploadedFiles("files",true).values()];
+    const other = kind === "showcase" ? record.deliveryFiles : record.showcaseFiles;
+    if (!uploads.length || uploads.length>10 || uploads.some(f=>f.size>maxFileBytes) || [...uploads,...other].reduce((sum,f)=>sum+f.size,0)>maxUploadBytes) return void await i.editReply("Use 1–10 files, 10 MB each and 24 MB total across showcase and delivery files.");
+    // New revision directory; never overwrite the existing private files on partial failure.
+    const base = projectPath("data","package-files",record.id);
+    const group = `${kind}-${randomBytes(6).toString("hex")}`;
+    let files: PackageFile[];
+    try { files = await persistUploads(uploads,base,group); }
+    catch { await rm(path.join(base,group),{recursive:true,force:true}).catch(()=>undefined); return void await i.editReply("Unable to save the replacement files. Your existing package is unchanged."); }
+    if (kind === "showcase") record.showcaseFiles=files; else record.deliveryFiles=files;
+  } else return void await i.editReply("Unknown package configuration action.");
+  await savePackageConfiguration(i,record);
+}
+
 /** Download and validate submitted package files. */
 async function persistUploads(
   attachments: Iterable<Attachment>,
@@ -2366,17 +2683,28 @@ async function persistUploads(
         .replace(/[^a-zA-Z0-9._-]/g, "_")
         .slice(-100) || `file-${index + 1}`;
     const name = `${group}-${index + 1}-${safeName}`;
-    const response = await fetch(attachment.url, {
+    const url = new URL(attachment.url);
+    if (url.protocol !== "https:" || !["cdn.discordapp.com", "media.discordapp.net"].includes(url.hostname)) throw new Error("Unexpected Discord attachment URL.");
+    const response = await fetch(url, {
       signal: AbortSignal.timeout(120000),
+      redirect: "error",
     });
     if (!response.ok || !response.body)
       throw new Error(`Could not download uploaded file ${safeName}.`);
+    let written = 0;
+    const bounded = new Transform({ transform(chunk: Buffer, _encoding, callback) {
+      written += chunk.length;
+      if (written > attachment.size || written > maxFileBytes) callback(new Error("Attachment exceeds its expected size."));
+      else callback(null,chunk);
+    }});
     await pipeline(
       Readable.fromWeb(
         response.body as import("node:stream/web").ReadableStream,
       ),
-      createWriteStream(path.join(directory, name)),
+      bounded,
+      createWriteStream(path.join(directory, name), {mode:0o600}),
     );
+    if (written !== attachment.size) throw new Error("Attachment size did not match its Discord metadata.");
     files.push({
       name,
       path: path.join(
@@ -2699,10 +3027,10 @@ export function buildPackageLogPayload(
     `**Packer:** ${record ? member(record.requestedBy) : "Unknown"}`,
     `**Buyer:** ${member(order.buyerId)}`,
     `**Gift:** ${order.gift ? `Yes — ${member(order.recipientId)}` : "No"}`,
-    `**Package:** ${record?.title ?? order.packageId}`,
+    `**Package:** ${order.packageTitle ?? record?.title ?? order.packageId}`,
     `**Field:** ${record?.field ?? "Unknown"}`,
     `**Type:** ${record ? (record.saleType === "multiple" ? "Multiple Sales" : "Singular Sale") : "Unknown"}`,
-    `**Package Price:** ${record ? money(record.price) : "Unknown"}`,
+    `**Package Price:** ${order.packagePrice !== undefined ? money(order.packagePrice) : record ? money(record.price) : "Unknown"}`,
     `**Payment Method:** ${credits ? "Credits" : "T-Shirt"}`,
     `**Charged:** ${money(order.amount)}${credits ? " (credits)" : ""}`,
     `**Net Received:** ${money(net)}${credits ? " (credit value)" : ""}`,
@@ -3027,11 +3355,44 @@ const salesGraceMs = 24 * 60 * 60 * 1000;
  */
 export function startPackageMaintenance(client: Client): void {
   // A sweep retries incomplete logs/notifications and reconciles late Roblox sales.
+  let lastRoleScan = 0;
   const sweep = async () => {
     if (packageBusy) return;
     packageBusy = true;
     try {
       const store = await loadStore();
+      // Reconcile listing changes without touching the payment ledger or buyer files.
+      const scanRoles = !!config.applications.packerAccessRole && Date.now() - lastRoleScan >= 5 * 60_000;
+      const guild = scanRoles ? await client.guilds.fetch(config.guildId).catch(() => null) : null;
+      if (guild) lastRoleScan = Date.now();
+      const accessByPacker = new Map<string, boolean>();
+      for (const record of Object.values(store.packages)) {
+        if (record.status !== "approved") continue;
+        if (guild && !record.paused) {
+          let allowed = accessByPacker.get(record.requestedBy);
+          if (allowed === undefined) {
+            try {
+              const member = await guild.members.fetch(record.requestedBy);
+              allowed = member.roles.cache.has(config.applications.packerAccessRole);
+            } catch(e) {
+              if (Number((e as {code?:unknown})?.code) === 10007) allowed = false;
+            }
+            if (allowed !== undefined) accessByPacker.set(record.requestedBy, allowed);
+          }
+          if (allowed && !record.packerRoleSeen) {
+            record.packerRoleSeen = true;
+            await updateStore(current => {current.packages[record.id] = record;return current;});
+          }
+          // Don't silently remove historical listings during the first migration.
+          // Once the configured role is observed, its removal pauses the listing.
+          if (allowed === false && record.packerRoleSeen && !packageConfigurationBlocked(Object.values(store.orders),record.id)) {
+            record.paused = true;
+            record.listingDirty = true;
+            await updateStore(current => {current.packages[record.id] = record;return current;});
+          }
+        }
+        if (record.listingDirty) await syncManagedListing(client,record).catch(e=>console.warn(`Package ${record.id} listing retry (${errorCode(e)})`));
+      }
       const savedOrders = Object.values(store.orders);
       if (savedOrders.length) {
         debugEvent("package", "maintenance_started", {

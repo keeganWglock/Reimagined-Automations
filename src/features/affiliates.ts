@@ -23,6 +23,7 @@ import {
   type Message,
   type SendableChannels,
 } from "discord.js";
+import { appendFooter, footerFile } from "../core/branding.js";
 import { affiliateListings, config } from "../core/config.js";
 import { type EmojiMap } from "../core/emojis.js";
 import { projectPath } from "../core/state.js";
@@ -129,10 +130,11 @@ export function buildAffiliatesPayload(emojis: EmojiMap) {
       ),
     );
 
+  appendFooter(container);
   return {
     flags: [MessageFlags.IsComponentsV2] as const,
     components: [container],
-    files,
+    files: [...files, footerFile()],
   };
 }
 

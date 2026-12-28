@@ -13,6 +13,7 @@ import {
 import {
   availablePaymentShirts,
   inspectPaymentShirts,
+  packageCheckoutConflict,
 } from "../src/commerce/packages.ts";
 
 test("only the ten supplied shirts are available for checkout", () => {
@@ -245,5 +246,50 @@ test("Roblox HTTP 429 shows a friendly retry message and suppresses repeated sal
     globalThis.fetch = originalFetch;
     if (previousCookie === undefined) delete process.env.ROBLOX_COOKIE;
     else process.env.ROBLOX_COOKIE = previousCookie;
+  }
+});
+
+test("an unresolved package checkout blocks only its own listing, while rotation reservations stay protected", () => {
+  for (const status of [
+    "preparing",
+    "awaiting-payment",
+    "paid",
+    "sending",
+    "pending-review",
+    "retired",
+    "delivery-pending",
+  ] as const) {
+    const saved = {
+      id: "old",
+      buyerId: "buyer",
+      packageId: "old-package",
+      status,
+      assetId: "111904184269048",
+      shirtClosed: false,
+    };
+    assert.equal(
+      packageCheckoutConflict(saved, "buyer", "new-package", false),
+      false,
+    );
+    assert.equal(
+      packageCheckoutConflict(saved, "buyer", "old-package", false),
+      true,
+    );
+    assert.equal(
+      packageCheckoutConflict(saved, "other-buyer", "old-package", false),
+      false,
+    );
+    assert.equal(
+      packageCheckoutConflict(saved, "other-buyer", "old-package", true),
+      true,
+    );
+    assert.equal(availablePaymentShirts({ old: saved }).length, 9);
+  }
+  for (const status of ["delivered", "cancelled"] as const) {
+    const saved = { buyerId: "buyer", packageId: "old-package", status };
+    assert.equal(
+      packageCheckoutConflict(saved, "buyer", "old-package", false),
+      false,
+    );
   }
 });

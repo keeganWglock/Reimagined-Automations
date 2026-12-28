@@ -22,6 +22,7 @@ import {
   type Message,
   type SendableChannels,
 } from "discord.js";
+import { appendFooter, footerFile } from "../core/branding.js";
 import { config } from "../core/config.js";
 import { componentEmoji, emojiMention, type EmojiMap } from "../core/emojis.js";
 import { projectPath } from "../core/state.js";
@@ -122,10 +123,11 @@ export function buildDashboardPayload(emojis: EmojiMap) {
       ),
     );
 
+  appendFooter(container);
   return {
     flags: [MessageFlags.IsComponentsV2] as const,
     components: [container],
-    files: [banner],
+    files: [banner, footerFile()],
   };
 }
 
@@ -146,7 +148,7 @@ export async function refreshDashboard(
   if (messageId) {
     try {
       const existing = await channel.messages.fetch(messageId);
-      return existing.edit(buildDashboardPayload(emojis));
+      return existing.edit({...buildDashboardPayload(emojis), attachments: []});
     } catch {
       // The saved message is gone, so post a replacement.
     }
@@ -157,7 +159,7 @@ export async function refreshDashboard(
 
 /** Reset the menu after a user selects an information page. */
 export async function resetDashboardSelect(message: Message, emojis: EmojiMap): Promise<void> {
-  await message.edit(buildDashboardPayload(emojis));
+  await message.edit({...buildDashboardPayload(emojis), attachments: []});
 }
 
 /** Attach a custom emoji to a dashboard button when available. */

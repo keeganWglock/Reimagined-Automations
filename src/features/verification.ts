@@ -24,6 +24,7 @@ import {
   type Message,
   type SendableChannels,
 } from "discord.js";
+import { appendFooter, footerFile } from "../core/branding.js";
 import { config } from "../core/config.js";
 import { debugEvent } from "../core/debug.js";
 import {
@@ -92,10 +93,11 @@ export function buildVerificationPayload(emojis: EmojiMap) {
     )
     .addActionRowComponents(new ActionRowBuilder<ButtonBuilder>().addComponents(button));
 
+  appendFooter(container);
   return {
     flags: [MessageFlags.IsComponentsV2] as const,
     components: [container],
-    files: [banner],
+    files: [banner, footerFile()],
   };
 }
 
@@ -108,7 +110,7 @@ export async function refreshVerificationPanel(
   if (messageId) {
     try {
       const existing = await channel.messages.fetch(messageId);
-      return existing.edit(buildVerificationPayload(emojis));
+      return existing.edit({...buildVerificationPayload(emojis), attachments: []});
     } catch {
       // The saved message is gone, so post a replacement.
     }

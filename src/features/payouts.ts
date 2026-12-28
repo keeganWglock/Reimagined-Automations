@@ -16,6 +16,7 @@ import {
   type ChatInputCommandInteraction,
   type Client,
 } from "discord.js";
+import { appendFooter, footerFile } from "../core/branding.js";
 import { config } from "../core/config.js";
 import { serviceConfig } from "../core/serviceConfig.js";
 import { buildNoticeContainer } from "../core/ui.js";
@@ -131,7 +132,7 @@ export function payoutInfoPayload(
     flags: MessageFlags.IsComponentsV2 as const,
     allowedMentions: noMentions,
     components: [
-      new ContainerBuilder()
+      appendFooter(new ContainerBuilder()
         .clearAccentColor()
         .addTextDisplayComponents(
           new TextDisplayBuilder().setContent(
@@ -145,15 +146,17 @@ export function payoutInfoPayload(
           new TextDisplayBuilder().setContent(
             `${outstanding} **Outstanding Payouts:** ${money(balance.outstanding)} (${balance.outstandingCount})\n${completed} **Completed Payouts:** ${money(balance.completed)} (${balance.completedCount})`,
           ),
-        ),
+        )),
     ],
+    files: [footerFile()],
   };
 }
 function notice(title: string, body: string, buttons?: ButtonBuilder[]) {
   return {
     flags: MessageFlags.IsComponentsV2 as const,
     allowedMentions: noMentions,
-    components: [buildNoticeContainer({ title, body, buttons })],
+    components: [appendFooter(buildNoticeContainer({ title, body, buttons }))],
+    files: [footerFile()],
   };
 }
 function longNotice(
@@ -175,8 +178,8 @@ function longNotice(
   return {
     flags: MessageFlags.IsComponentsV2 as const,
     allowedMentions: noMentions,
-    components: [container],
-    files: [
+    components: [appendFooter(container)],
+    files: [footerFile(),
       new AttachmentBuilder(Buffer.from(fileText, "utf8"), { name: filename }),
     ],
   };
@@ -426,7 +429,7 @@ async function settleButton(i: ButtonInteraction) {
       flags: [MessageFlags.Ephemeral, MessageFlags.IsComponentsV2],
       allowedMentions: noMentions,
       components: [
-        buildNoticeContainer({
+        appendFooter(buildNoticeContainer({
           title: cancel ? "Cancel Unpaid Batch?" : "Confirm Payout Settlement",
           body: cancel
             ? "Confirm only if no Robux has been transferred from this batch. A partially paid batch must be reconciled by staff before cancelling."
@@ -437,8 +440,9 @@ async function settleButton(i: ButtonInteraction) {
               cancel ? "Confirm Nothing Paid" : "Confirm Paid Out All",
             ),
           ],
-        }),
+        })),
       ],
+      files: [footerFile()],
     });
     return;
   }
@@ -502,13 +506,13 @@ export async function handlePayoutInteraction(
   const action = i.options.getSubcommand();
   if (
     action === "me"
-      ? !hasRole(i, serviceConfig.designerRole)
+      ? !(hasRole(i, serviceConfig.designerRole) || hasRole(i, config.applications.packerAccessRole))
       : !canManagePayout(i)
   ) {
     await i.reply({
       content:
         action === "me"
-          ? "Only designers can use this command."
+          ? "Only designers and packers can use this command."
           : "Only the Executive Board can manage payouts.",
       flags: privateFlags,
     });

@@ -18,6 +18,8 @@ import {
   type MessageActionRowComponentBuilder,
 } from "discord.js";
 
+import { appendFooter, footerFile } from "./branding.js";
+
 /** Build the shared Components V2 notice layout from title, body, and optional actions. */
 export function buildNoticeContainer(options: {
   title?: string;
@@ -59,7 +61,8 @@ export function ephemeralContainerReply(options: {
 }): InteractionReplyOptions {
   return {
     flags: [MessageFlags.Ephemeral, MessageFlags.IsComponentsV2],
-    components: [buildNoticeContainer(options)],
+    components: [appendFooter(buildNoticeContainer(options))],
+    files: [footerFile()],
   };
 }
 
@@ -72,6 +75,8 @@ export function ephemeralContainerEdit(options: {
 }): InteractionEditReplyOptions {
   return {
     flags: [MessageFlags.IsComponentsV2],
-    components: [buildNoticeContainer(options)],
+    components: [appendFooter(buildNoticeContainer(options))],
+    files: [footerFile()],
+    attachments: [],
   };
 }

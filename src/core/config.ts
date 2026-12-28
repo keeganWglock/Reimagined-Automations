@@ -27,6 +27,9 @@ export const config = {
     portfolios: "1585453021125550312",
     chat: "1585453936750501909",
     suggestions: "1585453997219909835",
+    employeeApplicationLogs: "1586967172524281916",
+    designerApplicationLogs: "1586967192736501881",
+    packerApplicationLogs: "1586978927338065940",
     packerApplication: "1585453618553823253",
     verification: "1558570117405737173",
   },
@@ -47,7 +50,25 @@ export const config = {
     dashboardBanner: "assets/banners/RD_Dashboard.webp",
     verificationBanner: "assets/banners/RD_Verification.webp",
     affiliatesBanner: "assets/banners/RD_Affiliates.webp",
+    applicationBanner: "assets/banners/RD_Application.webp",
+    packagesBanner: "assets/banners/RD_Packages.webp",
+    statusBanner: "assets/banners/RD_Status.webp",
+    transcriptBanner: "assets/banners/RD_Transcripts.webp",
+    footerBanner: "assets/banners/RD_Footer.webp",
     emojis: "assets/emojis",
+  },
+  applications: {
+    // Acceptance roles and field-specific roles are assigned only upon executive approval.
+    employeeRoles: ["1585424980861124648", "1585424982127943730", "1585425812981817496", "1585424991468527656", "1585425815804453035"] as string[],
+    designerRoles: ["1585424984636002475", "1585424984103452692", "1585425812209799361", "1585424991468527656", "1585425815804453035"] as string[],
+    packerRoles: ["1585424985047179377", "1585425812981817496", "1585424991468527656", "1585425813854228530"] as string[],
+    // Dedicated packer team role, used to gate submission/configuration once set.
+    packerAccessRole: "1585424985047179377" as string,
+    // Optional additional packer roles per accepted field.
+    packerFieldRoles: { Liveries: ["1585424985772654612"], Clothing: ["1585424987106443377"], Branding: ["1585424990046523392"], Development: ["1585424990700838953"] } as Record<string, string[]>,
+    designerFieldRoles: { Liveries: ["1585424993578389625"], Clothing: ["1585425808468484186"], Graphics: ["1585425808745562192"], Development: ["1585425810137808917"] } as Record<string, string[]>,
+    reviewerRoles: ["1552418628454973600"] as string[],
+    retryHours: 24,
   },
   commands: {
     fundsRole: "1552418628454973600",

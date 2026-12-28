@@ -9,6 +9,7 @@ import {
   TextDisplayBuilder,
   type Client,
 } from "discord.js";
+import { appendFooter, footerFile } from "../core/branding.js";
 import { config } from "../core/config.js";
 import { projectPath } from "../core/state.js";
 import { emojiMention } from "../core/emojis.js";
@@ -145,13 +146,14 @@ function container(title: string, body: string) {
     flags: MessageFlags.IsComponentsV2 as const,
     allowedMentions: noMentions,
     components: [
-      new ContainerBuilder()
+      appendFooter(new ContainerBuilder()
         .clearAccentColor()
         .addTextDisplayComponents(
           new TextDisplayBuilder().setContent(`## ${title}`),
           new TextDisplayBuilder().setContent(body),
-        ),
+        )),
     ],
+    files: [footerFile()],
   };
 }
 export function groupPurchaseLogPayload(sale: GroupPurchase) {

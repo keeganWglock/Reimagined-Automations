@@ -639,7 +639,7 @@ async function updateDesignerPanel(channel: TextChannel, order: ServiceOrder) {
       if (Number(e.code) === 10008) return null;
       throw e;
     });
-  if (msg) await msg.edit(designerPayload(order));
+  if (msg) await msg.edit({ ...designerPayload(order), attachments: [] });
 }
 async function claim(
   i: ButtonInteraction,
@@ -856,7 +856,7 @@ export async function finishOrderClosure(
     if (payment.panelDisabled) continue;
     try {
       const message = await findPaymentPanel(channel, order, payment);
-      if (message) await message.edit(paymentPayload(order, payment));
+      if (message) await message.edit({ ...paymentPayload(order, payment), attachments: [] });
       payment.panelDisabled = true;
       await deps.save(store);
     } catch (error) {
@@ -1139,7 +1139,7 @@ async function stopPayment(
     const msg = channel
       ? await findPaymentPanel(channel, order, payment)
       : null;
-    if (msg) await msg.edit(paymentPayload(order, payment));
+    if (msg) await msg.edit({ ...paymentPayload(order, payment), attachments: [] });
     payment.panelDisabled = true;
     await saveOrders(store);
   }
@@ -1759,7 +1759,7 @@ export async function handleOrderMessage(
       );
       const body =
         error instanceof Error ? error.message : "Unable to process command.";
-      await progress.edit(notice("Order", body)).catch(async () => {
+      await progress.edit({ ...notice("Order", body), attachments: [] }).catch(async () => {
         await reply(body);
       });
     }

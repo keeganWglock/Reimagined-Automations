@@ -15,6 +15,7 @@ import {
   type ChatInputCommandInteraction,
   type Message,
 } from "discord.js";
+import { appendFooter, footerFile } from "../core/branding.js";
 import { config } from "../core/config.js";
 import { emojiMention, type EmojiMap } from "../core/emojis.js";
 import {
@@ -141,7 +142,8 @@ export function taxNotice(amount: number) {
 function publicNotice(options: Parameters<typeof buildNoticeContainer>[0]) {
   return {
     flags: [MessageFlags.IsComponentsV2] as const,
-    components: [buildNoticeContainer(options)],
+    components: [appendFooter(buildNoticeContainer(options))],
+    files: [footerFile()],
     allowedMentions: { parse: [] as [] },
   };
 }
@@ -157,7 +159,7 @@ export function creditBalancePayload(
   return {
     flags: [MessageFlags.IsComponentsV2] as const,
     components: [
-      new ContainerBuilder()
+      appendFooter(new ContainerBuilder()
         .clearAccentColor()
         .addTextDisplayComponents(
           new TextDisplayBuilder().setContent(`## ${icon} Credit Balance`),
@@ -167,8 +169,9 @@ export function creditBalancePayload(
           new TextDisplayBuilder().setContent(
             `**Available Credits:** ${money(balance)}\n**Past Credits:** ${money(past)}`,
           ),
-        ),
+        )),
     ],
+    files: [footerFile()],
     allowedMentions: { parse: [] as [] },
   };
 }

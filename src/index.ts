@@ -12,6 +12,7 @@ import {
   Events,
   GatewayIntentBits,
   MessageFlags,
+  Partials,
   type ButtonInteraction,
   type GuildTextBasedChannel,
   type StringSelectMenuInteraction,
@@ -33,6 +34,7 @@ import {
   utilityCommands,
 } from "./features/commands.js";
 import { config } from "./core/config.js";
+import { careersPayload, handleApplicationInteraction, handleApplicationMessage, isApplicationInteraction, refreshPackerApplication, startApplicationMaintenance } from "./features/applications.js";
 import { startGroupPurchaseMonitor } from "./features/groupPurchases.js";
 import {
   payoutCommands,
@@ -109,8 +111,10 @@ const client = new Client({
     GatewayIntentBits.Guilds,
     GatewayIntentBits.GuildMembers,
     GatewayIntentBits.GuildMessages,
+    GatewayIntentBits.DirectMessages,
     GatewayIntentBits.MessageContent,
   ],
+  partials: [Partials.Channel],
 });
 
 let emojis: EmojiMap = {};
@@ -189,7 +193,7 @@ client.once(Events.ClientReady, async (readyClient) => {
     ],
   });
   console.log(
-    `Logged in as ${readyClient.user.tag} (${readyClient.user.id}) | RD payouts and ticket management v17 | PID ${process.pid}`,
+    `Logged in as ${readyClient.user.tag} (${readyClient.user.id}) | RD applications and package management v18 | PID ${process.pid}`,
   );
 
   console.log(`Configured guild: ${config.guildId}`);
@@ -292,6 +296,8 @@ client.once(Events.ClientReady, async (readyClient) => {
     );
   });
 
+  await startupTask("Packer application panel", () => refreshPackerApplication(readyClient));
+  startApplicationMaintenance(readyClient);
   await startupTask("Package log channel", () =>
     checkPackageLogChannel(readyClient),
   );
@@ -329,7 +335,12 @@ client.on(Events.GuildMemberAdd, async (member) => {
 
 // Message commands: support ticket controls and utility prefix commands.
 client.on(Events.MessageCreate, (message) => {
-  if (message.author.bot || message.guildId !== config.guildId) return;
+  if (message.author.bot) return;
+  if (!message.guildId) {
+    void handleApplicationMessage(message).catch(async (error) => { console.error("Application DM:", formatError(error)); if (message.channel.isSendable()) await message.channel.send("Your application progress has been saved where possible. Open Careers to resume, or contact management if the problem continues.").catch(() => undefined); });
+    return;
+  }
+  if (message.guildId !== config.guildId) return;
   if (
     /^-(mc|tax|funds|pr|completed|close|add|remove|rename|cr)(?:\s|$)/i.test(
       message.content.trim(),
@@ -366,9 +377,10 @@ const handledInteractions = new Set<string>();
 // Interaction router: send each Discord component or command to its feature.
 client.on(Events.InteractionCreate, async (interaction) => {
   const cookieInteraction = isRobloxCookieInteraction(interaction);
+  const applicationInteraction = isApplicationInteraction(interaction);
   // Cookie recovery happens in a DM; all other bot controls remain guild-only.
   if (
-    (!cookieInteraction && interaction.guildId !== config.guildId) ||
+    (!cookieInteraction && !applicationInteraction && interaction.guildId !== config.guildId) ||
     handledInteractions.has(interaction.id)
   )
     return;
@@ -390,6 +402,10 @@ client.on(Events.InteractionCreate, async (interaction) => {
       (interaction.isButton() || interaction.isModalSubmit())
     ) {
       await handleRobloxCookieInteraction(interaction);
+      return;
+    }
+    if (applicationInteraction) {
+      await handleApplicationInteraction(interaction);
       return;
     }
     if (isPayoutInteraction(interaction)) {
@@ -496,10 +512,7 @@ async function handleButton(interaction: ButtonInteraction): Promise<void> {
   }
   if (interaction.customId === dashboardIds.careers) {
     await interaction.reply(
-      ephemeralContainerReply({
-        title: `${emojiMention(emojis.careers)} Careers`.trim(),
-        body: `Careers will open from this dashboard. Pack applications currently live in <#${config.channels.packerApplication}>.`,
-      }),
+      { ...careersPayload(), flags: [MessageFlags.IsComponentsV2, MessageFlags.Ephemeral] },
     );
   }
 }

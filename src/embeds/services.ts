@@ -18,6 +18,7 @@ import {
   escapeMarkdown,
 } from "discord.js";
 import { projectPath } from "../core/state.js";
+import { appendFooter, footerFile } from "../core/branding.js";
 import { config } from "../core/config.js";
 import {
   serviceConfig,
@@ -102,10 +103,11 @@ export function servicesPayload() {
           ),
       ),
     );
+  appendFooter(panel);
   return {
     flags: MessageFlags.IsComponentsV2 as const,
     components: [panel],
-    files: [file(serviceConfig.servicesBanner)],
+    files: [file(serviceConfig.servicesBanner), footerFile()],
     allowedMentions: none,
   };
 }
@@ -115,7 +117,7 @@ export function statusPayload(
 ) {
   const panel = container()
     .addMediaGalleryComponents(banner(serviceConfig.statusBanner))
-    .addSeparatorComponents(sep())
+    .addSeparatorComponents(sep().setSpacing(SeparatorSpacingSize.Large))
     .addTextDisplayComponents(
       text(
         "## Order Statuses\nCheck availability before opening an order. Please allow our team time to update the statuses as needed.",
@@ -127,10 +129,11 @@ export function statusPayload(
       ),
       text(`## Current Statuses\n${statusLines(statuses, icons)}`),
     );
+  appendFooter(panel);
   return {
     flags: [MessageFlags.IsComponentsV2, MessageFlags.Ephemeral] as const,
     components: [panel],
-    files: [file(serviceConfig.statusBanner)],
+    files: [file(serviceConfig.statusBanner), footerFile()],
     allowedMentions: none,
   };
 }
@@ -138,8 +141,9 @@ export function notice(title: string, body: string) {
   return {
     flags: MessageFlags.IsComponentsV2 as const,
     components: [
-      container().addTextDisplayComponents(text(`## ${title}\n${body}`)),
+      appendFooter(container().addTextDisplayComponents(text(`## ${title}\n${body}`))),
     ],
+    files: [footerFile()],
     allowedMentions: none,
   };
 }
@@ -189,10 +193,11 @@ export function openingPayload(order: ServiceOrder) {
         ),
       ),
     );
+  appendFooter(second);
   return {
     flags: MessageFlags.IsComponentsV2 as const,
     components: [first, second],
-    files: [file(serviceConfig.servicesBanner)],
+    files: [file(serviceConfig.servicesBanner), footerFile()],
     allowedMentions: none,
   };
 }
@@ -217,9 +222,11 @@ export function readyPayload(order: ServiceOrder, role: string) {
         ),
       ),
     );
+  appendFooter(panel);
   return {
     flags: MessageFlags.IsComponentsV2 as const,
     components: [text(`<@&${role}>`), panel],
+    files: [footerFile()],
     allowedMentions: { roles: [role], users: [] as string[] },
   };
 }
@@ -247,9 +254,11 @@ export function designerPayload(order: ServiceOrder) {
         ),
       ),
     );
+  appendFooter(panel);
   return {
     flags: MessageFlags.IsComponentsV2 as const,
     components: [panel],
+    files: [footerFile()],
     allowedMentions: none,
   };
 }
@@ -285,9 +294,11 @@ export function paymentPayload(order: ServiceOrder, payment: OrderPayment) {
         ),
       ),
     );
+  appendFooter(panel);
   return {
     flags: MessageFlags.IsComponentsV2 as const,
     components: [panel],
+    files: [footerFile()],
     allowedMentions: none,
   };
 }
@@ -321,9 +332,11 @@ export function completedPayload(order: ServiceOrder) {
         ),
       ),
     );
+  appendFooter(panel);
   return {
     flags: MessageFlags.IsComponentsV2 as const,
     components: [panel],
+    files: [footerFile()],
     allowedMentions: none,
   };
 }
@@ -355,7 +368,7 @@ export function orderTranscriptPayload(order: ServiceOrder, staffLog = false) {
   if (!closure?.transcript) throw new Error("Order transcript is missing.");
   const panel = container()
     .addMediaGalleryComponents(banner(serviceConfig.transcriptBanner))
-    .addSeparatorComponents(sep())
+    .addSeparatorComponents(sep().setSpacing(SeparatorSpacingSize.Large))
     .addTextDisplayComponents(
       text("## Order Closed"),
       text(
@@ -365,7 +378,7 @@ export function orderTranscriptPayload(order: ServiceOrder, staffLog = false) {
         `**Order #:** ${order.id}${staffLog ? `\n**Customer:** <@${order.owner}>\n**Service:** ${order.service}${order.designer ? `\n**Designer:** <@${order.designer}>` : ""}` : ""}`,
       ),
       text(
-        `## Onboarding Information\n- **Budget:** ${order.budget.toLocaleString("en-US")} R$\n- **Quantity:** ${order.quantity}\n- **Products:** ${safe(order.products)}`,
+        `## Order Details\n- **Order Status:** ${order.status[0]!.toUpperCase()}${order.status.slice(1)}\n- **Onboarding Confirmed:** ${order.confirmed ? "Yes" : "No"}\n\n## Onboarding Information\n- **Budget:** ${order.budget.toLocaleString("en-US")} R$\n- **Quantity:** ${order.quantity}\n- **Products:** ${safe(order.products)}`,
       ),
       text(
         `- **Closed by:** <@${closure.closer}>\n- **Reason:** ${safe(closure.reason)}${staffLog ? `\n- **Closed at:** <t:${Math.floor(closure.closedAt / 1000)}:F>` : ""}`,
@@ -380,10 +393,11 @@ export function orderTranscriptPayload(order: ServiceOrder, staffLog = false) {
           : []),
       ),
     );
+  appendFooter(panel);
   return {
     flags: MessageFlags.IsComponentsV2 as const,
     components: [panel],
-    files: [file(serviceConfig.transcriptBanner)],
+    files: [file(serviceConfig.transcriptBanner), footerFile()],
     allowedMentions: none,
   };
 }

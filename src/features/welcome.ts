@@ -19,6 +19,7 @@ import {
   type Guild,
   type GuildMember,
 } from "discord.js";
+import { appendFooter, footerFile } from "../core/branding.js";
 import { config } from "../core/config.js";
 import { componentEmoji, type EmojiMap } from "../core/emojis.js";
 
@@ -48,9 +49,11 @@ export function buildWelcomePayload(memberId: string, memberCount: number, emoji
       new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small),
     )
     .addActionRowComponents(new ActionRowBuilder<ButtonBuilder>().addComponents(count, services));
+  appendFooter(container);
   return {
     flags: [MessageFlags.IsComponentsV2] as const,
     components: [container],
+    files: [footerFile()],
     allowedMentions: { parse: [] as [], users: [memberId] },
   };
 }

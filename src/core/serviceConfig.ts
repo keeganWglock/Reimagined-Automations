@@ -23,7 +23,7 @@ export const serviceConfig = {
   employeeRoles: [] as string[],
   logChannel: "1585454620954599518", // Completed sale logs (separate from transcripts).
   transcriptChannel: "1585455695845925007",
-  transcriptBanner: "assets/banners/RD_Services_Log.webp",
+  transcriptBanner: config.assets.transcriptBanner,
   // Shared ten-shirt pool; package and service checkouts coordinate durable reservations.
   paymentShirtUrls: config.packages.paymentShirtUrls,
   // Filenames without .png, left to right; edit to match your assets. Underscores and hyphens are also detected.
@@ -34,5 +34,5 @@ export const serviceConfig = {
     reimagined: ["reimagined1", "reimagined2", "reimagined3"],
   } as Record<ServiceStatus, string[]>,
   servicesBanner: "assets/banners/RD_Services.webp",
-  statusBanner: "assets/banners/RD_Services.webp",
+  statusBanner: config.assets.statusBanner,
 } as const;

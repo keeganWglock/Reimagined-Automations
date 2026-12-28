@@ -19,6 +19,8 @@ import {
   TextDisplayBuilder,
   escapeMarkdown,
 } from "discord.js";
+import { appendFooter, artwork, artworkFile, footerFile } from "../core/branding.js";
+import { config } from "../core/config.js";
 import { projectPath } from "../core/state.js";
 
 // Ticket channel, role, log, and banner settings used by the support workflow.
@@ -89,10 +91,11 @@ export function openingPayload(ticket: {
     .addActionRowComponents(
       new ActionRowBuilder<ButtonBuilder>().addComponents(claim, closeButton(supportIds.close)),
     );
+  appendFooter(container);
   return {
     flags: MessageFlags.IsComponentsV2 as const,
     components: [text(`${user} <@&${supportConfig.staffRole}>`), container],
-    files: [bannerFile()],
+    files: [bannerFile(), footerFile()],
     allowedMentions: { users: [ticket.owner], roles: [supportConfig.staffRole] },
   };
 }
@@ -101,7 +104,8 @@ export function openingPayload(ticket: {
 export function supportNotice(body: string) {
   return {
     flags: MessageFlags.IsComponentsV2 as const,
-    components: [new ContainerBuilder().clearAccentColor().addTextDisplayComponents(text(body))],
+    components: [appendFooter(new ContainerBuilder().clearAccentColor().addTextDisplayComponents(text(body)))],
+    files: [footerFile()],
     allowedMentions: { parse: [] as never[] },
   };
 }
@@ -111,7 +115,7 @@ export function closeRequestPayload(owner: string) {
   return {
     flags: MessageFlags.IsComponentsV2 as const,
     components: [
-      new ContainerBuilder()
+      appendFooter(new ContainerBuilder()
         .clearAccentColor()
         .addTextDisplayComponents(
           text("## Close Request"),
@@ -122,8 +126,9 @@ export function closeRequestPayload(owner: string) {
         .addSeparatorComponents(separator())
         .addActionRowComponents(
           new ActionRowBuilder<ButtonBuilder>().addComponents(closeButton(supportIds.confirm)),
-        ),
+        )),
     ],
+    files: [footerFile()],
     allowedMentions: { users: [owner] },
   };
 }
@@ -142,8 +147,8 @@ export function closedPayload(
 ) {
   const container = new ContainerBuilder()
     .clearAccentColor()
-    .addMediaGalleryComponents(banner())
-    .addSeparatorComponents(separator())
+    .addMediaGalleryComponents(artwork(config.assets.transcriptBanner))
+    .addSeparatorComponents(separator(true))
     .addTextDisplayComponents(
       text("## Ticket Closed"),
       text(
@@ -164,10 +169,11 @@ export function closedPayload(
           .setURL(ticket.transcript!),
       ),
     );
+  appendFooter(container);
   return {
     flags: MessageFlags.IsComponentsV2 as const,
     components: [container],
-    files: [bannerFile()],
+    files: [artworkFile(config.assets.transcriptBanner), footerFile()],
     allowedMentions: { parse: [] as never[] },
   };
 }
