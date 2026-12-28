@@ -24,6 +24,11 @@ import {
   type ThreadChannel,
 } from "discord.js";
 import { config } from "../core/config.js";
+import {
+  managementTicketOverwrites,
+  syncTicketManagementAccess,
+  ticketManagementRoles,
+} from "../core/ticketPermissions.js";
 import { projectPath } from "../core/state.js";
 import { debugEvent, errorCode } from "../core/debug.js";
 import { ephemeralContainerEdit, ephemeralContainerReply } from "../core/ui.js";
@@ -91,13 +96,47 @@ async function load(): Promise<Tickets> {
 async function save(tickets: Tickets): Promise<void> {
   await mkdir(projectPath("data"), { recursive: true });
   const temp = `${statePath}.tmp`;
-  await writeFile(temp, JSON.stringify(tickets, null, 2) + "\n", { mode: 0o600 });
+  await writeFile(temp, JSON.stringify(tickets, null, 2) + "\n", {
+    mode: 0o600,
+  });
   await rename(temp, statePath);
 }
 
 /** Check Customer Relations membership for ticket actions. */
-function staff(member: { roles: { cache: { has(id: string): boolean } } } | null): boolean {
+function staff(
+  member: { roles: { cache: { has(id: string): boolean } } } | null,
+): boolean {
   return !!member?.roles.cache.has(supportConfig.staffRole);
+}
+
+/** Upgrade recorded open support channels on startup, not just newly created tickets. */
+export async function syncSupportManagementAccess(guild: Guild): Promise<void> {
+  if (guild.id !== config.guildId) return;
+  await serial(async () => {
+    const tickets = await load();
+    for (const ticket of Object.values(tickets)) {
+      if (
+        ticket.status !== "open" ||
+        !ticket.channelId ||
+        ticket.transcript ||
+        ticket.closedAt
+      )
+        continue;
+      try {
+        const channel = await guild.channels.fetch(ticket.channelId);
+        if (
+          channel?.type === ChannelType.GuildText &&
+          channel.parentId === supportConfig.category
+        )
+          await syncTicketManagementAccess(channel);
+      } catch (error) {
+        console.warn(
+          `Support management permissions ${ticket.id}:`,
+          errorCode(error),
+        );
+      }
+    }
+  });
 }
 
 /** Find the open ticket for a Discord channel. */
@@ -109,7 +148,8 @@ function ticketFor(tickets: Tickets, channelId: string): Ticket | undefined {
 
 /** Reserve an unused ticket number. */
 function newId(tickets: Tickets): string {
-  if (Object.keys(tickets).length >= 10000000) throw new Error("Support ID space exhausted.");
+  if (Object.keys(tickets).length >= 10000000)
+    throw new Error("Support ID space exhausted.");
   let id: string;
   do {
     id = `support-${String(randomInt(10000000)).padStart(7, "0")}`;
@@ -119,7 +159,9 @@ function newId(tickets: Tickets): string {
 
 // ── Ticket creation ───────────────────────────────────────────────────────────
 /** Show the support inquiry form when a member opens a ticket. */
-export async function openSupport(interaction: ButtonInteraction): Promise<void> {
+export async function openSupport(
+  interaction: ButtonInteraction,
+): Promise<void> {
   const modal = new ModalBuilder()
     .setCustomId(ids.inquiry)
     .setTitle("Contact Support")
@@ -138,24 +180,31 @@ export async function openSupport(interaction: ButtonInteraction): Promise<void>
 }
 
 /** Create a private ticket channel from the inquiry form. */
-async function createSupport(interaction: ModalSubmitInteraction): Promise<void> {
+async function createSupport(
+  interaction: ModalSubmitInteraction,
+): Promise<void> {
   const inquiry = interaction.fields.getTextInputValue("inquiry").trim();
   if (!inquiry) {
-    await interaction.reply(ephemeralContainerReply({ body: "Please provide your inquiry." }));
+    await interaction.reply(
+      ephemeralContainerReply({ body: "Please provide your inquiry." }),
+    );
     return;
   }
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   await serial(async () => {
     const guild = interaction.guild;
-    if (!guild || guild.id !== config.guildId) throw new Error("Wrong support server.");
+    if (!guild || guild.id !== config.guildId)
+      throw new Error("Wrong support server.");
     const tickets = await load();
     const old = Object.values(tickets).find(
-      (ticket) => ticket.owner === interaction.user.id && ticket.status !== "closed",
+      (ticket) =>
+        ticket.owner === interaction.user.id && ticket.status !== "closed",
     );
     if (old) {
       const channel = old.channelId
         ? await guild.channels.fetch(old.channelId).catch((error) => {
-            if (Number((error as { code?: number }).code) === 10003) return null;
+            if (Number((error as { code?: number }).code) === 10003)
+              return null;
             throw error;
           })
         : (await guild.channels.fetch()).find(
@@ -180,7 +229,9 @@ async function createSupport(interaction: ModalSubmitInteraction): Promise<void>
     const category = await guild.channels.fetch(supportConfig.category);
     const role = await guild.roles.fetch(supportConfig.staffRole);
     if (!category || category.type !== ChannelType.GuildCategory || !role)
-      throw new Error("Support category or Customer Relations role is unavailable.");
+      throw new Error(
+        "Support category or Customer Relations role is unavailable.",
+      );
     const ticket: Ticket = {
       id: newId(tickets),
       owner: interaction.user.id,
@@ -204,6 +255,7 @@ async function createSupport(interaction: ModalSubmitInteraction): Promise<void>
       permissionOverwrites: [
         { id: guild.id, deny: [PermissionFlagsBits.ViewChannel] },
         { id: role.id, allow: access },
+        ...managementTicketOverwrites(),
         { id: ticket.owner, allow: access },
         {
           id: interaction.client.user.id,
@@ -265,7 +317,9 @@ async function deleteCommand(message: Message): Promise<void> {
 // ── Staff text commands ───────────────────────────────────────────────────────
 /** Apply staff ticket commands for access, naming, and customer relations. */
 export async function handleSupportPrefix(message: Message): Promise<boolean> {
-  const match = /^-(add|remove|rename|cr)(?:\s+([\s\S]*))?$/i.exec(message.content.trim());
+  const match = /^-(add|remove|rename|cr)(?:\s+([\s\S]*))?$/i.exec(
+    message.content.trim(),
+  );
   if (
     !match ||
     !message.guild ||
@@ -283,7 +337,9 @@ export async function handleSupportPrefix(message: Message): Promise<boolean> {
       return true;
     }
     if (ticket.transcript) {
-      await channel.send("This ticket is being closed. Retry closing it before making changes.");
+      await channel.send(
+        "This ticket is being closed. Retry closing it before making changes.",
+      );
       return true;
     }
     const command = match[1]?.toLowerCase();
@@ -301,13 +357,18 @@ export async function handleSupportPrefix(message: Message): Promise<boolean> {
       }
       await channel.setName(name);
       await deleteCommand(message);
-      await channel.send(supportNotice(`Channel Renamed to **${channel.name}**.`));
+      await channel.send(
+        supportNotice(`Channel Renamed to **${channel.name}**.`),
+      );
       return true;
     }
     if (command === "cr") {
       ticket.closeRequested = true;
       await save(tickets);
-      debugEvent("support", "close_requested", { ticketId: ticket.id, channelId: channel.id });
+      debugEvent("support", "close_requested", {
+        ticketId: ticket.id,
+        channelId: channel.id,
+      });
       await deleteCommand(message);
       await channel.send(closeRequestPayload(ticket.owner));
       return true;
@@ -322,11 +383,12 @@ export async function handleSupportPrefix(message: Message): Promise<boolean> {
     if (
       id === ticket.owner ||
       id === supportConfig.staffRole ||
+      ticketManagementRoles.includes(id) ||
       id === message.guild!.id ||
       id === message.client.user.id
     ) {
       await channel.send(
-        "The ticket owner, support role, server default role and bot cannot be changed.",
+        "The ticket owner, support and management roles, server default role and bot cannot be changed.",
       );
       return true;
     }
@@ -336,7 +398,9 @@ export async function handleSupportPrefix(message: Message): Promise<boolean> {
         : null;
     if (role) {
       if (role.permissions.has(PermissionFlagsBits.Administrator)) {
-        await channel.send("Administrator access cannot be removed through a channel overwrite.");
+        await channel.send(
+          "Administrator access cannot be removed through a channel overwrite.",
+        );
         return true;
       }
       await channel.permissionOverwrites.edit(
@@ -350,17 +414,30 @@ export async function handleSupportPrefix(message: Message): Promise<boolean> {
         await channel.send("That member is not in the server.");
         return true;
       }
-      if (staff(member) || member.permissions.has(PermissionFlagsBits.Administrator)) {
+      if (
+        staff(member) ||
+        ticketManagementRoles.some((id) => member.roles.cache.has(id)) ||
+        member.permissions.has(PermissionFlagsBits.Administrator)
+      ) {
         await channel.send(
-          "Customer Relations and administrators cannot be changed with this command.",
+          "Customer Relations, managers, supervisors and administrators cannot be changed with this command.",
         );
         return true;
       }
       await channel.permissionOverwrites.edit(
         member,
         command === "add"
-          ? { ViewChannel: true, SendMessages: true, ReadMessageHistory: true, AttachFiles: true }
-          : { ViewChannel: false, SendMessages: false, ReadMessageHistory: false },
+          ? {
+              ViewChannel: true,
+              SendMessages: true,
+              ReadMessageHistory: true,
+              AttachFiles: true,
+            }
+          : {
+              ViewChannel: false,
+              SendMessages: false,
+              ReadMessageHistory: false,
+            },
       );
     }
     await deleteCommand(message);
@@ -374,13 +451,17 @@ export async function handleSupportPrefix(message: Message): Promise<boolean> {
 }
 
 /** Check whether a component ID belongs to the support workflow. */
-export function isSupportInteraction(interaction: { customId: string }): boolean {
+export function isSupportInteraction(interaction: {
+  customId: string;
+}): boolean {
   return Object.values(ids).some((id) => id === interaction.customId);
 }
 
 // ── Transcript export ─────────────────────────────────────────────────────────
 /** Reject transcript requests beyond the external service limit. */
-export async function checkTranscriptLimit(channel: TextChannel | ThreadChannel): Promise<void> {
+export async function checkTranscriptLimit(
+  channel: TextChannel | ThreadChannel,
+): Promise<void> {
   let before: string | undefined;
   for (let count = 0; count < 500;) {
     const page = await channel.messages.fetch({
@@ -412,10 +493,14 @@ export async function createTranscript(
   channelId: string,
 ): Promise<string> {
   const key = process.env.COOKIE_API_KEY?.trim();
-  if (!key) throw new Error("COOKIE_API_KEY is not configured; the ticket has not been deleted.");
+  if (!key)
+    throw new Error(
+      "COOKIE_API_KEY is not configured; the ticket has not been deleted.",
+    );
   if (!/^\d{17,20}$/.test(channelId) || ticket.channelId !== channelId)
     throw new Error("Invalid support transcript channel ID.");
-  if (!/^\d{17,20}$/.test(botId)) throw new Error("Invalid support transcript bot ID.");
+  if (!/^\d{17,20}$/.test(botId))
+    throw new Error("Invalid support transcript bot ID.");
   const endpoint = new URL("https://api.cookie-api.com/api/transcript");
   endpoint.searchParams.set("channel_id", channelId);
   type TranscriptResponse = {
@@ -425,12 +510,15 @@ export async function createTranscript(
   } | null;
   // Registered-bot authentication is the default. Direct token authentication is
   // documented by Cookie API, but must be explicitly enabled by the operator.
-  const direct = process.env.COOKIE_API_USE_DIRECT_TOKEN?.trim().toLowerCase() === "true";
+  const direct =
+    process.env.COOKIE_API_USE_DIRECT_TOKEN?.trim().toLowerCase() === "true";
   const botToken = direct
     ? process.env.DISCORD_TOKEN?.trim() || process.env.BOT_TOKEN?.trim()
     : `{BOT:${botId}}`;
   if (!botToken)
-    throw new Error("Cookie API direct token mode requires DISCORD_TOKEN or BOT_TOKEN.");
+    throw new Error(
+      "Cookie API direct token mode requires DISCORD_TOKEN or BOT_TOKEN.",
+    );
   // Use the documented V1 query parameter and JSON body. Cookie API accepts
   // Node's fetch client for direct-token requests from this VPS.
   const body = JSON.stringify({ bot_token: botToken });
@@ -450,7 +538,9 @@ export async function createTranscript(
       body,
     });
   } catch {
-    throw new Error("Cookie API HTTPS request failed or timed out. The ticket has been retained.");
+    throw new Error(
+      "Cookie API HTTPS request failed or timed out. The ticket has been retained.",
+    );
   }
   const status = response.status;
   debugEvent("support", "transcript_response", {
@@ -461,13 +551,19 @@ export async function createTranscript(
   let result: TranscriptResponse = null;
   try {
     const raw = await response.text();
-    if (raw.length > 1024 * 1024) throw new Error("Cookie API response exceeded the size limit.");
+    if (raw.length > 1024 * 1024)
+      throw new Error("Cookie API response exceeded the size limit.");
     result = JSON.parse(raw) as TranscriptResponse;
   } catch {
     /* Report HTTP status without leaking the response body. */
   }
   const ok = status >= 200 && status < 300;
-  if (!ok || !result?.success || typeof result.url !== "string" || !result.url) {
+  if (
+    !ok ||
+    !result?.success ||
+    typeof result.url !== "string" ||
+    !result.url
+  ) {
     const codes = Array.isArray(result?.errors)
       ? result.errors
           .map((error) => error?.code)
@@ -532,7 +628,13 @@ export async function handleSupportInteraction(
     interaction.isButton() &&
     (interaction.customId === ids.claim || interaction.customId === ids.unclaim)
   ) {
-    await handleClaimInteraction(interaction, guild, channelId, initial, isStaff);
+    await handleClaimInteraction(
+      interaction,
+      guild,
+      channelId,
+      initial,
+      isStaff,
+    );
     return;
   }
 
@@ -549,7 +651,9 @@ async function handleClaimInteraction(
 ): Promise<void> {
   if (!initial || !isStaff) {
     await interaction.reply(
-      ephemeralContainerReply({ body: "Only Customer Relations can claim this ticket." }),
+      ephemeralContainerReply({
+        body: "Only Customer Relations can claim this ticket.",
+      }),
     );
     return;
   }
@@ -569,14 +673,19 @@ async function handleClaimInteraction(
       return;
     }
     if (!unclaim && ticket.claimedBy) {
-      await interaction.editReply(`This ticket is already claimed by <@${ticket.claimedBy}>.`);
+      await interaction.editReply(
+        `This ticket is already claimed by <@${ticket.claimedBy}>.`,
+      );
       return;
     }
     const channel = await guild.channels.fetch(channelId);
     if (!channel || channel.type !== ChannelType.GuildText)
       throw new Error("Ticket channel is unavailable.");
-    const role = channel.permissionOverwrites.cache.get(supportConfig.staffRole);
-    if (!role) throw new Error("Customer Relations ticket permissions are missing.");
+    const role = channel.permissionOverwrites.cache.get(
+      supportConfig.staffRole,
+    );
+    if (!role)
+      throw new Error("Customer Relations ticket permissions are missing.");
     const current = channel.permissionOverwrites.cache.get(interaction.user.id);
     const before = channel.permissionOverwrites.cache.map((overwrite) => ({
       id: overwrite.id,
@@ -585,9 +694,25 @@ async function handleClaimInteraction(
       deny: overwrite.deny.bitfield,
     }));
     const next = before.map((overwrite) => ({ ...overwrite }));
-    const roleEntry = next.find((overwrite) => overwrite.id === supportConfig.staffRole);
-    if (!roleEntry) throw new Error("Customer Relations permission entry is missing.");
-    const memberEntry = next.find((overwrite) => overwrite.id === interaction.user.id);
+    for (const entry of managementTicketOverwrites()) {
+      const id = String(entry.id);
+      const bits = entry.allow as bigint;
+      const existing = next.find((overwrite) => overwrite.id === id);
+      if (existing) {
+        existing.allow |= bits;
+        existing.deny &= ~bits;
+      } else {
+        next.push({ id, type: OverwriteType.Role, allow: bits, deny: 0n });
+      }
+    }
+    const roleEntry = next.find(
+      (overwrite) => overwrite.id === supportConfig.staffRole,
+    );
+    if (!roleEntry)
+      throw new Error("Customer Relations permission entry is missing.");
+    const memberEntry = next.find(
+      (overwrite) => overwrite.id === interaction.user.id,
+    );
     const speaking =
       PermissionFlagsBits.SendMessages |
       PermissionFlagsBits.SendMessagesInThreads |
@@ -599,13 +724,17 @@ async function handleClaimInteraction(
       const saved = ticket.claimPermissions;
       if (saved) {
         // Restore only bits changed by claiming, retaining unrelated permission edits.
-        roleEntry.allow = (roleEntry.allow & ~speaking) | (BigInt(saved.roleAllow) & speaking);
-        roleEntry.deny = (roleEntry.deny & ~speaking) | (BigInt(saved.roleDeny) & speaking);
+        roleEntry.allow =
+          (roleEntry.allow & ~speaking) | (BigInt(saved.roleAllow) & speaking);
+        roleEntry.deny =
+          (roleEntry.deny & ~speaking) | (BigInt(saved.roleDeny) & speaking);
         if (memberEntry) {
           memberEntry.allow =
-            (memberEntry.allow & ~speaking) | (BigInt(saved.memberAllow ?? "0") & speaking);
+            (memberEntry.allow & ~speaking) |
+            (BigInt(saved.memberAllow ?? "0") & speaking);
           memberEntry.deny =
-            (memberEntry.deny & ~speaking) | (BigInt(saved.memberDeny ?? "0") & speaking);
+            (memberEntry.deny & ~speaking) |
+            (BigInt(saved.memberDeny ?? "0") & speaking);
           if (
             saved.memberAllow === undefined &&
             memberEntry.allow === 0n &&
@@ -651,8 +780,13 @@ async function handleClaimInteraction(
       ticket.claimedBy = oldClaim;
       ticket.claimPermissions = oldPermissions;
       await channel.permissionOverwrites
-        .set(before, "Restore support ticket permissions after failed claim change")
-        .catch((restore) => console.error("Support permission restore failed:", restore));
+        .set(
+          before,
+          "Restore support ticket permissions after failed claim change",
+        )
+        .catch((restore) =>
+          console.error("Support permission restore failed:", restore),
+        );
       throw error;
     }
     const payload = openingPayload(ticket);
@@ -676,7 +810,9 @@ async function handleClaimInteraction(
           : `Ticket claimed by **<@${interaction.user.id}>**.`,
       ),
     );
-    await interaction.editReply(unclaim ? "Ticket unclaimed." : "Ticket claimed.");
+    await interaction.editReply(
+      unclaim ? "Ticket unclaimed." : "Ticket claimed.",
+    );
   });
 }
 
@@ -693,7 +829,9 @@ async function handleCloseInteraction(
     initial?.owner === interaction.user.id &&
     initial.closeRequested;
   if (!initial || (!isStaff && !ownerConfirmation)) {
-    await interaction.reply(ephemeralContainerReply({ body: "You cannot close this ticket." }));
+    await interaction.reply(
+      ephemeralContainerReply({ body: "You cannot close this ticket." }),
+    );
     return;
   }
   if (interaction.isButton() && !ownerConfirmation && !initial.transcript) {
@@ -743,12 +881,18 @@ async function handleCloseInteraction(
       if (
         !log ||
         log.type !== ChannelType.GuildText ||
-        log.permissionsFor(guild.roles.everyone)?.has(PermissionFlagsBits.ViewChannel)
+        log
+          .permissionsFor(guild.roles.everyone)
+          ?.has(PermissionFlagsBits.ViewChannel)
       ) {
         await interaction.editReply(
           "The support log channel must exist and be private before closing tickets.",
         );
-        debugEvent("support", "close_blocked", { ticketId: ticket.id, channelId, phase });
+        debugEvent("support", "close_blocked", {
+          ticketId: ticket.id,
+          channelId,
+          phase,
+        });
         return;
       }
 
@@ -763,10 +907,17 @@ async function handleCloseInteraction(
         phase = "transcript_limit";
         await checkTranscriptLimit(channel);
         phase = "transcript_request";
-        ticket.transcript = await createTranscript(ticket, interaction.client.user.id, channel.id);
+        ticket.transcript = await createTranscript(
+          ticket,
+          interaction.client.user.id,
+          channel.id,
+        );
         await save(tickets);
         console.info(`Support transcript created for ${ticket.id}.`);
-        debugEvent("support", "transcript_saved", { ticketId: ticket.id, channelId });
+        debugEvent("support", "transcript_saved", {
+          ticketId: ticket.id,
+          channelId,
+        });
       }
 
       phase = "log_send";
@@ -774,7 +925,10 @@ async function handleCloseInteraction(
         await log.send(closedPayload(ticket, true));
         ticket.logSent = true;
         await save(tickets);
-        debugEvent("support", "closure_logged", { ticketId: ticket.id, channelId: log.id });
+        debugEvent("support", "closure_logged", {
+          ticketId: ticket.id,
+          channelId: log.id,
+        });
       }
 
       phase = "owner_dm";
@@ -783,14 +937,20 @@ async function handleCloseInteraction(
           const user = await interaction.client.users.fetch(ticket.owner);
           await user.send(closedPayload(ticket, false));
           ticket.dmSent = true;
-          debugEvent("support", "closure_dm_sent", { ticketId: ticket.id, userId: ticket.owner });
+          debugEvent("support", "closure_dm_sent", {
+            ticketId: ticket.id,
+            userId: ticket.owner,
+          });
         } catch {
           ticket.dmFailed = true;
           await log.send({
             content: `DM delivery failed for ${ticket.id}. Customer Relations can provide the transcript privately.`,
             allowedMentions: { parse: [] },
           });
-          debugEvent("support", "closure_dm_failed", { ticketId: ticket.id, userId: ticket.owner });
+          debugEvent("support", "closure_dm_failed", {
+            ticketId: ticket.id,
+            userId: ticket.owner,
+          });
         }
         await save(tickets);
       }
@@ -810,7 +970,8 @@ async function handleCloseInteraction(
     } catch (error) {
       const detail = error instanceof Error ? error.message : "Unknown error";
       const cookieError =
-        detail.startsWith("Cookie API supports") || detail.startsWith("Cookie API returned HTTP");
+        detail.startsWith("Cookie API supports") ||
+        detail.startsWith("Cookie API returned HTTP");
       const status = /^Cookie API returned HTTP (\d{3})/.exec(detail)?.[1];
       console.error(
         `Support close ${ticket.id} failed at ${phase} (error ${errorCode(error)}${status ? `, HTTP ${status}` : ""}).`,

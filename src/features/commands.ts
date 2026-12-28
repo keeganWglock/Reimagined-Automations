@@ -17,7 +17,11 @@ import {
 } from "discord.js";
 import { config } from "../core/config.js";
 import { emojiMention, type EmojiMap } from "../core/emojis.js";
-import { chargedPrice, getGroupFunds } from "../commerce/roblox.js";
+import {
+  chargedPrice,
+  getGroupFunds,
+  getGroupPendingFunds,
+} from "../commerce/roblox.js";
 import { changeCredits, getCreditAccount } from "../commerce/packages.js";
 import { buildNoticeContainer, ephemeralContainerReply } from "../core/ui.js";
 
@@ -170,10 +174,18 @@ export function creditBalancePayload(
 }
 
 /** Fetch the Roblox group balance for the funds response. */
-async function fundsNotice() {
+export async function fundsNotice() {
+  const available = await getGroupFunds();
+  const pending = await getGroupPendingFunds().catch((error) => {
+    console.warn(
+      "Pending funds unavailable:",
+      error instanceof Error ? error.message : "Unknown error",
+    );
+    return undefined;
+  });
   return {
     title: "Group Funds",
-    body: `**Available Funds:** ${money(await getGroupFunds())}`,
+    body: `**Available Funds:** ${money(available)}\n**Pending Funds:** ${pending === undefined ? "Unavailable — try again later" : money(pending)}`,
   };
 }
 

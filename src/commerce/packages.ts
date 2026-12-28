@@ -2540,6 +2540,62 @@ async function loadStore(): Promise<PackageStore> {
   }
 }
 
+/** Identify group sales already covered by the package-specific supporter notification. */
+export async function packageOwnsGroupSale(sale: {
+  id: string;
+  buyerId: string;
+  assetId: string;
+  amount: number;
+  createdAt: number;
+}): Promise<boolean> {
+  const store = await loadStore();
+  return Object.values(store.orders).some((order) => {
+    if (order.payment !== "roblox") return false;
+    if (order.transactionId === sale.id) return true;
+    if (order.transactionId || order.status === "cancelled") return false;
+    return (
+      order.assetId === sale.assetId &&
+      order.robloxId === sale.buyerId &&
+      Math.floor((order.amount * 70) / 100) === sale.amount &&
+      sale.createdAt >= Date.parse(order.createdAt) &&
+      sale.createdAt <= Date.parse(order.closedAt ?? order.expiresAt ?? "")
+    );
+  });
+}
+
+/** Eligible logged package earnings for the payout ledger (no Discord message scraping). */
+export async function listPackagePayoutSales(): Promise<
+  import("./payoutStore.js").PayoutSale[]
+> {
+  const store = await loadStore();
+  return Object.values(store.orders).flatMap((order) => {
+    const record = store.packages[order.packageId];
+    if (
+      !record ||
+      !order.saleLogMessageId ||
+      order.saleLogHoldPayout ||
+      !["delivered", "delivery-pending"].includes(order.status) ||
+      !Number.isSafeInteger(order.amount) ||
+      order.amount <= 0
+    )
+      return [];
+    if (order.payment === "roblox" && !order.transactionId) return [];
+    if (!["roblox", "roblox-manual", "credits"].includes(order.payment))
+      return [];
+    const net =
+      order.payment === "credits"
+        ? order.amount
+        : Math.floor((order.amount * 70) / 100);
+    return [
+      {
+        key: `package:${order.id}`,
+        designer: record.requestedBy,
+        amount: Math.round((net * 85) / 100),
+      },
+    ];
+  });
+}
+
 /** Check private files without exposing filenames or delivery contents. */
 async function packageFilesAvailable(record: PackageRecord): Promise<boolean> {
   if (!record.deliveryFiles?.length || !record.showcaseFiles?.length)

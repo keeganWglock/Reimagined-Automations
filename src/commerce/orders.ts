@@ -25,6 +25,12 @@ import {
   type TextChannel,
 } from "discord.js";
 import { config } from "../core/config.js";
+import {
+  freezeTicketManagementAccess,
+  managementTicketOverwrites,
+  syncTicketManagementAccess,
+  ticketManagementRoles,
+} from "../core/ticketPermissions.js";
 import { hasExternalDataDirectory, projectPath } from "../core/state.js";
 import { errorCode } from "../core/debug.js";
 import { ephemeralContainerReply, ephemeralContainerEdit } from "../core/ui.js";
@@ -400,6 +406,26 @@ async function orderChannel(
     throw new Error("Order channel unavailable.");
   return channel;
 }
+/** Upgrade existing active order tickets without changing claim ownership or state. */
+export async function syncOrderManagementAccess(client: Client): Promise<void> {
+  await serialOrder(async () => {
+    const store = await loadOrders();
+    for (const order of Object.values(store.orders)) {
+      if (!order.channelId || order.closure || order.status === "closed")
+        continue;
+      try {
+        const channel = await orderChannel(client, order);
+        if (channel.parentId === serviceConfig.categories[order.service])
+          await syncTicketManagementAccess(channel);
+      } catch (error) {
+        console.warn(
+          `Order management permissions ${order.id}:`,
+          errorCode(error),
+        );
+      }
+    }
+  });
+}
 async function editOpening(channel: TextChannel, order: ServiceOrder) {
   const payload = openingPayload(order);
   if (order.openingId) {
@@ -535,8 +561,14 @@ async function createOrder(
           PermissionFlagsBits.SendMessagesInThreads,
         ],
       },
+      ...managementTicketOverwrites(),
       ...serviceConfig.employeeRoles
-        .filter((id) => id !== role.id && id !== guild.id)
+        .filter(
+          (id) =>
+            id !== role.id &&
+            id !== guild.id &&
+            !ticketManagementRoles.includes(id),
+        )
         .map((id) => ({
           id,
           allow: access,
@@ -621,6 +653,7 @@ async function claim(
     );
   if (order.status !== "ready" || order.designer)
     throw new Error("This order is not available to claim.");
+  await syncTicketManagementAccess(channel);
   await channel.permissionOverwrites.edit(i.user.id, {
     ViewChannel: true,
     SendMessages: true,
@@ -848,6 +881,7 @@ export async function finishOrderClosure(
     SendMessages: false,
     SendMessagesInThreads: false,
   });
+  await freezeTicketManagementAccess(channel);
   let thread;
   if (order.threadId) {
     thread = await channel.guild.channels.fetch(order.threadId);

@@ -23,6 +23,7 @@ import {
   handleSupportPrefix,
   isSupportInteraction,
   handleSupportInteraction,
+  syncSupportManagementAccess,
 } from "./features/support.js";
 import { refreshAffiliatesPanel } from "./features/affiliates.js";
 import {
@@ -32,6 +33,13 @@ import {
   utilityCommands,
 } from "./features/commands.js";
 import { config } from "./core/config.js";
+import { startGroupPurchaseMonitor } from "./features/groupPurchases.js";
+import {
+  payoutCommands,
+  isPayoutInteraction,
+  handlePayoutInteraction,
+  startPayoutMaintenance,
+} from "./features/payouts.js";
 import {
   dashboardIds,
   informationIndex,
@@ -76,6 +84,7 @@ import {
   orderCommands,
   refreshServices,
   startOrderMaintenance,
+  syncOrderManagementAccess,
   syncStatusIcons,
 } from "./commerce/orders.js";
 
@@ -180,7 +189,7 @@ client.once(Events.ClientReady, async (readyClient) => {
     ],
   });
   console.log(
-    `Logged in as ${readyClient.user.tag} (${readyClient.user.id}) | RD services and orders v14 | PID ${process.pid}`,
+    `Logged in as ${readyClient.user.tag} (${readyClient.user.id}) | RD payouts and ticket management v17 | PID ${process.pid}`,
   );
 
   console.log(`Configured guild: ${config.guildId}`);
@@ -276,15 +285,28 @@ client.once(Events.ClientReady, async (readyClient) => {
     await registerEmbedCommands(token, readyClient.application.id, [
       ...utilityCommands,
       ...orderCommands,
+      ...payoutCommands,
     ]);
-    console.log("Registered /embed, /tax, /funds, /credit and /servicestatus");
+    console.log(
+      "Registered /embed, /tax, /funds, /credit, /servicestatus and /payout",
+    );
   });
 
   await startupTask("Package log channel", () =>
     checkPackageLogChannel(readyClient),
   );
+  await startupTask("Support ticket management permissions", async () => {
+    await syncSupportManagementAccess(
+      await readyClient.guilds.fetch(config.guildId),
+    );
+  });
+  await startupTask("Order ticket management permissions", () =>
+    syncOrderManagementAccess(readyClient),
+  );
   startPackageMaintenance(readyClient);
   startOrderMaintenance(readyClient);
+  startPayoutMaintenance(readyClient);
+  startGroupPurchaseMonitor(readyClient);
 
   if (process.env.DOCK_API_KEY && process.env.DOCK_PID) {
     await startupTask("Dock key check", async () => {
@@ -368,6 +390,10 @@ client.on(Events.InteractionCreate, async (interaction) => {
       (interaction.isButton() || interaction.isModalSubmit())
     ) {
       await handleRobloxCookieInteraction(interaction);
+      return;
+    }
+    if (isPayoutInteraction(interaction)) {
+      await handlePayoutInteraction(interaction, emojis);
       return;
     }
     if (interaction.isChatInputCommand() && isUtilityCommand(interaction)) {

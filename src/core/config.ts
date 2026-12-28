@@ -21,6 +21,8 @@ export const config = {
     services: "1585453045712420884",
     courses: "1585453062489899170",
     supporters: "1585453087416651867",
+    purchaseLogs: "1585455593123221617",
+    payoutLogs: "1586685284546904155",
     feedback: "1585453103824502834",
     portfolios: "1585453021125550312",
     chat: "1585453936750501909",
@@ -34,9 +36,12 @@ export const config = {
     executive: "1552418831480262656",
     coExecutive: "1552418862018994196",
     executivesBoard: "1552418628454973600",
+    manager: "1585424977153228800",
+    supervisor: "1585424977874784337",
   },
   links: {
-    robloxGroup: "https://www.roblox.com/communities/766046325/Reimagined-Designs",
+    robloxGroup:
+      "https://www.roblox.com/communities/766046325/Reimagined-Designs",
   },
   assets: {
     dashboardBanner: "assets/banners/RD_Dashboard.webp",

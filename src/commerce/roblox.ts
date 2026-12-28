@@ -415,15 +415,45 @@ export async function closeShirt(assetId: string): Promise<void> {
     );
 }
 
-type Sale = {
+export type Sale = {
   id?: number | string;
   idHash?: string;
   created?: string;
-  agent?: { id?: number | string; type?: string };
-  details?: { id?: number | string };
+  agent?: { id?: number | string; type?: string; name?: string };
+  details?: {
+    id?: number | string;
+    name?: string;
+    type?: string;
+    place?: { placeId?: number | string };
+  };
   currency?: { amount?: number; type?: string };
   isPending?: boolean;
 };
+
+/** Read a page through the same rate-limited queue used by checkout. */
+export async function readGroupSalesPage(
+  cursor = "",
+): Promise<{ data: Sale[]; nextPageCursor?: string }> {
+  const params = new URLSearchParams({
+    transactionType: "Sale",
+    limit: salesPageSize,
+    sortOrder: "Desc",
+    ...(cursor ? { cursor } : {}),
+  });
+  const response = await request(
+    `https://economy.roblox.com/v2/groups/${config.packages.robloxGroupId}/transactions?${params}`,
+  );
+  const result = (await response.json()) as {
+    data?: Sale[];
+    nextPageCursor?: string;
+  };
+  if (!Array.isArray(result.data))
+    throw new Error("Invalid Roblox sales response.");
+  return {
+    data: result.data,
+    ...(result.nextPageCursor ? { nextPageCursor: result.nextPageCursor } : {}),
+  };
+}
 
 /** Find one matching Roblox sale that has not been used by another order. */
 export async function findSale(options: {
@@ -494,4 +524,19 @@ export async function getGroupFunds(): Promise<number> {
     throw new Error("Roblox returned an invalid group balance.");
   }
   return data.robux;
+}
+
+/** Pending group Robux from the revenue summary, not estimated from sales. */
+export async function getGroupPendingFunds(): Promise<number> {
+  const response = await request(
+    `https://economy.roblox.com/v1/groups/${config.packages.robloxGroupId}/revenue/summary/Month`,
+  );
+  const data = (await response.json()) as { pendingRobux?: number };
+  if (
+    typeof data.pendingRobux !== "number" ||
+    !Number.isSafeInteger(data.pendingRobux) ||
+    data.pendingRobux < 0
+  )
+    throw new Error("Roblox returned an invalid pending balance.");
+  return data.pendingRobux;
 }
