@@ -50,12 +50,16 @@ export const config = {
     dashboardBanner: "assets/banners/RD_Dashboard.webp",
     verificationBanner: "assets/banners/RD_Verification.webp",
     affiliatesBanner: "assets/banners/RD_Affiliates.webp",
+    portfolioBanner: "assets/banners/RD_Portfolio.webp",
     applicationBanner: "assets/banners/RD_Application.webp",
     packagesBanner: "assets/banners/RD_Packages.webp",
     statusBanner: "assets/banners/RD_Status.webp",
     transcriptBanner: "assets/banners/RD_Transcripts.webp",
     footerBanner: "assets/banners/RD_Footer.webp",
     emojis: "assets/emojis",
+  },
+  portfolios: {
+    tags: { Liveries: "1587008973650001942", Clothing: "1587009009607778467", Graphics: "1587009048694489150", Development: "1587009114477957170" },
   },
   applications: {
     // Acceptance roles and field-specific roles are assigned only upon executive approval.

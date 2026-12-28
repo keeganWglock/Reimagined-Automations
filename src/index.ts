@@ -34,6 +34,7 @@ import {
   utilityCommands,
 } from "./features/commands.js";
 import { config } from "./core/config.js";
+import { portfolioCommands, handlePortfolioCommand, handlePortfolioMessage } from "./features/portfolios.js";
 import { careersPayload, handleApplicationInteraction, handleApplicationMessage, isApplicationInteraction, refreshPackerApplication, startApplicationMaintenance } from "./features/applications.js";
 import { startGroupPurchaseMonitor } from "./features/groupPurchases.js";
 import {
@@ -193,7 +194,7 @@ client.once(Events.ClientReady, async (readyClient) => {
     ],
   });
   console.log(
-    `Logged in as ${readyClient.user.tag} (${readyClient.user.id}) | RD applications and package management v18 | PID ${process.pid}`,
+    `Logged in as ${readyClient.user.tag} (${readyClient.user.id}) | RD portfolios v19 | PID ${process.pid}`,
   );
 
   console.log(`Configured guild: ${config.guildId}`);
@@ -290,9 +291,10 @@ client.once(Events.ClientReady, async (readyClient) => {
       ...utilityCommands,
       ...orderCommands,
       ...payoutCommands,
+      ...portfolioCommands,
     ]);
     console.log(
-      "Registered /embed, /tax, /funds, /credit, /servicestatus and /payout",
+      "Registered /embed, /tax, /funds, /credit, /servicestatus /payout and /portfolio",
     );
   });
 
@@ -335,6 +337,10 @@ client.on(Events.GuildMemberAdd, async (member) => {
 
 // Message commands: support ticket controls and utility prefix commands.
 client.on(Events.MessageCreate, (message) => {
+  if (message.guildId === config.guildId && message.channel.isThread() && message.channel.parentId === config.channels.portfolios) {
+    void handlePortfolioMessage(message).catch(error => console.error("Portfolio moderation:", formatError(error)));
+    return;
+  }
   if (message.author.bot) return;
   if (!message.guildId) {
     void handleApplicationMessage(message).catch(async (error) => { console.error("Application DM:", formatError(error)); if (message.channel.isSendable()) await message.channel.send("Your application progress has been saved where possible. Open Careers to resume, or contact management if the problem continues.").catch(() => undefined); });
@@ -406,6 +412,10 @@ client.on(Events.InteractionCreate, async (interaction) => {
     }
     if (applicationInteraction) {
       await handleApplicationInteraction(interaction);
+      return;
+    }
+    if (interaction.isChatInputCommand() && interaction.commandName === "portfolio") {
+      await handlePortfolioCommand(interaction);
       return;
     }
     if (isPayoutInteraction(interaction)) {

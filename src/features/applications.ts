@@ -12,6 +12,7 @@ import {
   type Message, type ModalSubmitInteraction,
 } from "discord.js";
 import { config } from "../core/config.js";
+import { ensurePortfolio } from "./portfolios.js";
 import { projectPath } from "../core/state.js";
 import { appendFooter, artwork, artworkFile, footerFile } from "../core/branding.js";
 
@@ -44,7 +45,7 @@ export type Application = {
   answers: { question: string; answer: string }[]; fields?: string[];
   files?: PortfolioFile[]; createdAt: number; decidedAt?: number; reviewer?: string; reason?: string;
   logMessageId?: string; portfolioMessageId?: string; reviewChannelId?: string; promptId?: string;
-  notificationSent?: boolean; logUpdated?: boolean;
+  notificationSent?: boolean; logUpdated?: boolean; portfolioPending?: boolean;
 };
 type Ledger = { applications: Record<string, Application>; packerPanelId?: string };
 const file = projectPath("data", "applications.json");
@@ -242,6 +243,13 @@ export function decisionPayload(a: Application) {
   if (a.kind === "designer") return notice("Welcome to the Team", `Congratulations! Your designer application has been accepted. We're pleased to welcome you to Reimagined Designs and look forward to seeing your work.\n\n- Join our [Roblox Group](${config.links.robloxGroup}) to receive payouts.\n- Designers receive a 90% pay rate per order.\n- You can view the amount of Robux you will get paid out via \`/payout me\`.\n\n**Accepted fields:** ${a.fields?.join(", ") ?? "Not specified"}`);
   return notice("Welcome to the Team", "Congratulations, your employee application has been accepted! Welcome to Reimagined Designs. We're excited to have you on our team. Please get familiar with our staff procedures, remain professional, and reach out to management if you have any questions.");
 }
+async function syncPortfolio(client: Client, state: Ledger, a: Application) {
+  if (!a.portfolioPending || a.kind !== "designer" || a.status !== "approved") return;
+  const guild = await client.guilds.fetch(config.guildId);
+  await ensurePortfolio(client, await guild.members.fetch(a.userId), a.fields ?? []);
+  a.portfolioPending = false;
+  await save(state);
+}
 async function syncDecision(client: Client, state: Ledger, a: Application) {
   if (!a.logUpdated && a.logMessageId) {
     const ch = await privateLog(client,a.kind);
@@ -364,15 +372,18 @@ export async function handleApplicationInteraction(i: Interaction) {
       if (!bot.permissions.has(PermissionFlagsBits.ManageRoles) || roles.some(roleId => !/^\d{17,20}$/.test(roleId) || roleId === guild.id || !guild.roles.cache.get(roleId)?.editable || guild.roles.cache.get(roleId)?.managed)) return void await i.editReply("Check configured role IDs, Manage Roles, and the bot's role hierarchy. No decision has been recorded.");
       await member.roles.add(roles,`Approved ${a.kind} application ${a.id}`);
       a.status = "approved";
+      if (a.kind === "designer") a.portfolioPending = true;
     } else if (i.isModalSubmit() && action === "deny-form") {
       const reason = i.fields.getTextInputValue("reason").trim();
       if (!reason) return void await i.editReply("A reason is required.");
       a.reason = reason; a.status = "denied";
     } else return void await i.editReply("Unknown review action.");
     a.reviewer = i.user.id; a.decidedAt = Date.now(); await save(state);
+    let portfolioFailed = false;
+    try { await syncPortfolio(i.client,state,a); } catch (error) { portfolioFailed = true; console.warn("Designer portfolio pending:",error); }
     try { await syncDecision(i.client,state,a); }
-    catch { return void await i.editReply(`Application ${a.status}. The decision is saved, but updating the log or sending the DM failed; delivery will be retried.`); }
-    await i.editReply(`Application ${a.status}. The applicant has been notified.`);
+    catch { return void await i.editReply(`Application ${a.status}. The decision is saved, but updating the log or sending the DM failed; delivery will be retried.${portfolioFailed ? " Portfolio creation is also pending." : ""}`); }
+    await i.editReply(`Application ${a.status}. The applicant has been notified.${portfolioFailed ? " Portfolio creation is pending and will be retried; check forum permissions and tags." : ""}`);
   });
 }
 export async function handleApplicationMessage(message: Message) {
@@ -398,6 +409,7 @@ export function startApplicationMaintenance(client: Client) {
         if (a.status === "submitted" && !a.logMessageId) await publishReview(client,state,a);
         if (["approved","denied"].includes(a.status) && (!a.logUpdated || !a.notificationSent)) await syncDecision(client,state,a);
       } catch (e) { console.warn(`Application ${a.id}: pending review or notification (${(e as {code?:unknown})?.code ?? "error"})`); }
+      try { if (a.portfolioPending) await syncPortfolio(client,state,a); } catch(e) { console.warn(`Application ${a.id}: portfolio pending`,e); }
     }
   });
   const timer = setInterval(() => void sweep().catch(console.error), 5*60_000); timer.unref();

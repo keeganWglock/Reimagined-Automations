@@ -29,9 +29,11 @@ const send = async (target: string, payload: unknown) => {
 const everyone = {};
 const bot = {permissions:{has:()=>true}};
 const allRoles = [...config.applications.employeeRoles, ...config.applications.designerRoles, ...config.applications.packerRoles, ...Object.values(config.applications.designerFieldRoles).flat(), ...Object.values(config.applications.packerFieldRoles).flat()];
-const guild = {id:config.guildId, roles:{everyone,cache:new Map(allRoles.map(id=>[id,{editable:true,managed:false}])),fetch:async()=>{}},members:{me:bot,fetchMe:async()=>bot,fetch:async (id:string)=>({roles:{add:async (roles:string[])=>{granted.set(id,roles);}}})}};
+const guild = {id:config.guildId, roles:{everyone,cache:new Map(allRoles.map(id=>[id,{editable:true,managed:false}])),fetch:async()=>{}},members:{me:bot,fetchMe:async()=>bot,fetch:async (id:string)=>({id,displayName:"Designer",guild:{id:config.guildId},user:{bot:false},roles:{add:async (roles:string[])=>{granted.set(id,roles);}}})}};
 const user = (id: string) => ({id,send: (p:unknown)=>send(id,p)});
-const client = {users:{fetch:async (id:string)=>user(id)},guilds:{fetch:async()=>guild},channels:{fetch:async (id:string)=>({id,type:ChannelType.GuildText,guildId:config.guildId,guild,permissionsFor:(subject:unknown)=>({has:()=>subject!==everyone}),send:(p:unknown)=>send(id,p),messages:{fetch:async (messageId:string)=>({edit:async (p:unknown)=>{deliveries.push({target:id,id:messageId,payload:p});}})}})}};
+const createdPortfolios: {name:string; appliedTags:string[]}[] = [];
+const forum = {id:config.channels.portfolios,type:ChannelType.GuildForum,guildId:config.guildId,guild,availableTags:Object.values(config.portfolios.tags).map(id=>({id})),permissionsFor:()=>({has:()=>true}),threads:{create:async(p:{name:string;appliedTags:string[]})=>{createdPortfolios.push(p);return {id:"100000000000000009"};}}};
+const client = {users:{fetch:async (id:string)=>user(id)},guilds:{fetch:async()=>guild},channels:{fetch:async (id:string)=>id===config.channels.portfolios?forum:({id,type:ChannelType.GuildText,guildId:config.guildId,guild,permissionsFor:(subject:unknown)=>({has:()=>subject!==everyone}),send:(p:unknown)=>send(id,p),messages:{fetch:async (messageId:string)=>({edit:async (p:unknown)=>{deliveries.push({target:id,id:messageId,payload:p});}})}})}};
 type ClickOptions = {dm?:boolean;modal?:boolean;roles?:string[];channel?:string;messageId?:string;values?:Record<string,string>;fields?:string[];uploads?:unknown[]};
 async function click(id:string, customId:string, options:ClickOptions={}) {
   let response:unknown;
@@ -84,6 +86,10 @@ test("designer applications grant shared and selected department roles, not unse
   await click(staff,`rd:apply:approve:${a.id}`,reviewOptions(a)); a=await saved(designer);
   assert.equal(a.status,"approved"); assert.deepEqual(granted.get(designer),[...config.applications.designerRoles,"1585424993578389625","1585425808745562192"]);
   assert.match(serialize(deliveries.at(-1)?.payload),/90% pay rate/);
+  assert.equal(a.portfolioPending,false); assert.equal(createdPortfolios.length,1);
+  assert.equal(createdPortfolios[0]?.name,"Designer's Portfolio");
+  assert.deepEqual(createdPortfolios[0]?.appliedTags,[config.portfolios.tags.Liveries,config.portfolios.tags.Graphics]);
+  await click(staff,`rd:apply:approve:${a.id}`,reviewOptions(a)); assert.equal(createdPortfolios.length,1);
 });
 
 test("packer showcase files are saved privately and denials include reason, reviewer and a 24-hour cooldown",async(t)=>{
