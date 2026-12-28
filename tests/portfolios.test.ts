@@ -37,7 +37,7 @@ let payload:
   | {
       name: string;
       appliedTags: string[];
-      message: { files: unknown[]; content: string };
+      message: { files: unknown[]; content?: string };
     }
   | undefined;
 const thread = {
@@ -110,6 +110,7 @@ test("portfolio creation serializes concurrent requests, persists ownership and 
     config.portfolios.tags.Graphics,
   ]);
   assert.match(JSON.stringify(payload?.message.files), /RD_Portfolio.webp/);
+  assert.equal(payload?.message.content, undefined);
   assert.deepEqual(
     JSON.parse(await readFile(path.join(dir, "portfolios.json"), "utf8")),
     { [owner]: { threadId, ownerId: owner } },

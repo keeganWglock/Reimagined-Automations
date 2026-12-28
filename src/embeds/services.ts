@@ -137,13 +137,13 @@ export function statusPayload(
     allowedMentions: none,
   };
 }
-export function notice(title: string, body: string) {
+export function notice(title: string, body: string, withFooter = true) {
   return {
     flags: MessageFlags.IsComponentsV2 as const,
     components: [
-      appendFooter(container().addTextDisplayComponents(text(`## ${title}\n${body}`))),
+      withFooter ? appendFooter(container().addTextDisplayComponents(text(`## ${title}\n${body}`))) : container().addTextDisplayComponents(text(`## ${title}\n${body}`)),
     ],
-    files: [footerFile()],
+    files: withFooter ? [footerFile()] : [],
     allowedMentions: none,
   };
 }

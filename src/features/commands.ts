@@ -139,11 +139,11 @@ export function taxNotice(amount: number) {
 }
 
 /** Build a notice intended for a public channel. */
-function publicNotice(options: Parameters<typeof buildNoticeContainer>[0]) {
+function publicNotice(options: Parameters<typeof buildNoticeContainer>[0], withFooter = true) {
   return {
     flags: [MessageFlags.IsComponentsV2] as const,
-    components: [appendFooter(buildNoticeContainer(options))],
-    files: [footerFile()],
+    components: [withFooter ? appendFooter(buildNoticeContainer(options)) : buildNoticeContainer(options)],
+    files: withFooter ? [footerFile()] : [],
     allowedMentions: { parse: [] as [] },
   };
 }
@@ -334,6 +334,8 @@ export async function handleUtilityCommand(
   );
 }
 
+const plainNotice = (options: Parameters<typeof buildNoticeContainer>[0]) => publicNotice(options, false);
+
 /** Execute a supported message-prefix command. */
 export async function handlePrefixCommand(
   message: Message,
@@ -356,7 +358,7 @@ export async function handlePrefixCommand(
       const guild = message.guild;
       const boostCount = guild.premiumSubscriptionCount;
       await message.channel.send(
-        publicNotice({
+        plainNotice({
           body: `${members} **Members:** ${number(guild.memberCount)}\n${boosters} **Boosts:** ${boostCount == null ? "Unavailable" : number(boostCount)}`,
         }),
       );
@@ -372,14 +374,14 @@ export async function handlePrefixCommand(
         amount > 1000000000
       ) {
         await message.reply(
-          publicNotice({
+          plainNotice({
             title: "Tax Calculator",
             body: "Usage: `-tax 100` (positive whole Robux amount).",
           }),
         );
         return;
       }
-      await message.reply(publicNotice(taxNotice(amount)));
+      await message.reply(plainNotice(taxNotice(amount)));
       break;
     }
     case "-funds": {
@@ -390,7 +392,7 @@ export async function handlePrefixCommand(
         )
       ) {
         await message.reply(
-          publicNotice({
+          plainNotice({
             title: "Group Funds",
             body: config.commands.fundsRole
               ? "You do not have permission to use this command."
@@ -400,11 +402,11 @@ export async function handlePrefixCommand(
         return;
       }
       try {
-        await message.channel.send(publicNotice(await fundsNotice()));
+        await message.channel.send(plainNotice(await fundsNotice()));
       } catch (error) {
         console.error("Funds lookup:", error);
         await message.reply(
-          publicNotice({
+          plainNotice({
             title: "Group Funds",
             body: "Unable to retrieve group funds. Check the Roblox account permissions and checkout configuration.",
           }),

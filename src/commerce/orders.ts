@@ -1552,6 +1552,8 @@ export async function handleOrderInteraction(i: Interaction): Promise<void> {
 }
 // Avoid silently queuing repeated payment commands while a request is running.
 const runningOrderCommands = new Set<string>();
+const commandNotice = (title: string, body: string) => notice(title, body, false);
+
 export async function handleOrderMessage(
   message: Message,
   readOrders: typeof loadOrders = loadOrders,
@@ -1573,7 +1575,7 @@ export async function handleOrderMessage(
       if (!current.closure && (!reason || reason.length > 500))
         throw new Error("Usage: -close <reason (1–500 characters)>.");
       await message.channel.send(
-        notice(
+        commandNotice(
           "Order",
           "Closure requested. The transcript will be saved before the channel is removed.",
         ),
@@ -1602,7 +1604,7 @@ export async function handleOrderMessage(
           if (message.channel.isSendable())
             await message.channel
               .send(
-                notice(
+                commandNotice(
                   "Order",
                   "Closure is queued. The bot will retry transcript generation; the ticket is retained for now.",
                 ),
@@ -1614,7 +1616,7 @@ export async function handleOrderMessage(
       if (message.channel.isSendable())
         await message.channel
           .send(
-            notice(
+            commandNotice(
               "Order",
               error instanceof Error ? error.message : "Unable to close order.",
             ),
@@ -1664,7 +1666,7 @@ export async function handleOrderMessage(
   }
   const reply = (body: string) =>
     message.channel.isSendable()
-      ? message.channel.send(notice("Order", body))
+      ? message.channel.send(commandNotice("Order", body))
       : Promise.reject(new Error("Order command channel unavailable."));
   const initial = await readOrders();
   const existing = Object.values(initial.orders).find(
@@ -1759,7 +1761,7 @@ export async function handleOrderMessage(
       );
       const body =
         error instanceof Error ? error.message : "Unable to process command.";
-      await progress.edit({ ...notice("Order", body), attachments: [] }).catch(async () => {
+      await progress.edit({ ...commandNotice("Order", body), attachments: [] }).catch(async () => {
         await reply(body);
       });
     }

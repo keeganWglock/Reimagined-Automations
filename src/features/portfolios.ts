@@ -171,7 +171,6 @@ export async function ensurePortfolio(
       name: portfolioTitle(member.displayName),
       appliedTags: tags,
       message: {
-        content: `Portfolio owner: <@${member.id}>`,
         allowedMentions: { parse: [] },
         files: [
           new AttachmentBuilder(projectPath(config.assets.portfolioBanner)),

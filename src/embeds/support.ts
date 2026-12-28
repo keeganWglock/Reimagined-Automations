@@ -104,8 +104,7 @@ export function openingPayload(ticket: {
 export function supportNotice(body: string) {
   return {
     flags: MessageFlags.IsComponentsV2 as const,
-    components: [appendFooter(new ContainerBuilder().clearAccentColor().addTextDisplayComponents(text(body)))],
-    files: [footerFile()],
+    components: [new ContainerBuilder().clearAccentColor().addTextDisplayComponents(text(body))],
     allowedMentions: { parse: [] as never[] },
   };
 }
@@ -115,7 +114,7 @@ export function closeRequestPayload(owner: string) {
   return {
     flags: MessageFlags.IsComponentsV2 as const,
     components: [
-      appendFooter(new ContainerBuilder()
+      new ContainerBuilder()
         .clearAccentColor()
         .addTextDisplayComponents(
           text("## Close Request"),
@@ -126,9 +125,8 @@ export function closeRequestPayload(owner: string) {
         .addSeparatorComponents(separator())
         .addActionRowComponents(
           new ActionRowBuilder<ButtonBuilder>().addComponents(closeButton(supportIds.confirm)),
-        )),
+        ),
     ],
-    files: [footerFile()],
     allowedMentions: { users: [owner] },
   };
 }
