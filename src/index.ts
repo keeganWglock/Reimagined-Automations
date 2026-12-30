@@ -34,6 +34,8 @@ import {
   utilityCommands,
 } from "./features/commands.js";
 import { config } from "./core/config.js";
+import { marketplaceCommands, isMarketInteraction, handleMarketInteraction, refreshMarketplacePanel, startMarketplaceMaintenance } from "./features/marketplace.js";
+import { refreshReviewPanel, isReviewInteraction, handleReviewInteraction } from "./features/reviews.js";
 import { portfolioCommands, handlePortfolioCommand, handlePortfolioMessage } from "./features/portfolios.js";
 import { careersPayload, handleApplicationInteraction, handleApplicationMessage, isApplicationInteraction, refreshPackerApplication, startApplicationMaintenance } from "./features/applications.js";
 import { startGroupPurchaseMonitor } from "./features/groupPurchases.js";
@@ -194,7 +196,7 @@ client.once(Events.ClientReady, async (readyClient) => {
     ],
   });
   console.log(
-    `Logged in as ${readyClient.user.tag} (${readyClient.user.id}) | RD portfolios v19 | PID ${process.pid}`,
+    `Logged in as ${readyClient.user.tag} (${readyClient.user.id}) | RD marketplace and reviews v20 | PID ${process.pid}`,
   );
 
   console.log(`Configured guild: ${config.guildId}`);
@@ -292,6 +294,7 @@ client.once(Events.ClientReady, async (readyClient) => {
       ...orderCommands,
       ...payoutCommands,
       ...portfolioCommands,
+      ...marketplaceCommands,
     ]);
     console.log(
       "Registered /embed, /tax, /funds, /credit, /servicestatus /payout and /portfolio",
@@ -300,6 +303,9 @@ client.once(Events.ClientReady, async (readyClient) => {
 
   await startupTask("Packer application panel", () => refreshPackerApplication(readyClient));
   startApplicationMaintenance(readyClient);
+  await startupTask("Marketplace panel", () => refreshMarketplacePanel(readyClient));
+  await startupTask("Review dashboard", () => refreshReviewPanel(readyClient));
+  startMarketplaceMaintenance(readyClient);
   await startupTask("Package log channel", () =>
     checkPackageLogChannel(readyClient),
   );
@@ -384,9 +390,10 @@ const handledInteractions = new Set<string>();
 client.on(Events.InteractionCreate, async (interaction) => {
   const cookieInteraction = isRobloxCookieInteraction(interaction);
   const applicationInteraction = isApplicationInteraction(interaction);
+  const reviewInteraction = isReviewInteraction(interaction);
   // Cookie recovery happens in a DM; all other bot controls remain guild-only.
   if (
-    (!cookieInteraction && !applicationInteraction && interaction.guildId !== config.guildId) ||
+    (!cookieInteraction && !applicationInteraction && !reviewInteraction && interaction.guildId !== config.guildId) ||
     handledInteractions.has(interaction.id)
   )
     return;
@@ -408,6 +415,14 @@ client.on(Events.InteractionCreate, async (interaction) => {
       (interaction.isButton() || interaction.isModalSubmit())
     ) {
       await handleRobloxCookieInteraction(interaction);
+      return;
+    }
+    if (reviewInteraction) {
+      await handleReviewInteraction(interaction);
+      return;
+    }
+    if (isMarketInteraction(interaction)) {
+      await handleMarketInteraction(interaction);
       return;
     }
     if (applicationInteraction) {

@@ -82,6 +82,7 @@ import {
   packageShirtReserved,
   freeRotationShirts,
 } from "./paymentPool.js";
+import { reservedMarketShirts, usedMarketTransactions } from "./marketplaceStore.js";
 import { checkTranscriptLimit, createTranscript } from "../features/support.js";
 
 const prefix = "rd:order:";
@@ -1042,6 +1043,7 @@ async function preparePayment(
     for (const payment of old)
       if (payment.assetId && packageShirtReserved(payment))
         reserved.add(payment.assetId);
+    for (const id of await reservedMarketShirts()) reserved.add(id);
     const candidates = freeRotationShirts(
       serviceConfig.paymentShirtUrls,
       reserved,
@@ -1173,6 +1175,7 @@ async function checkPayment(
     ...(await packagePayments()).flatMap((p) =>
       p.transactionId ? [p.transactionId] : [],
     ),
+    ...(await usedMarketTransactions()),
   ]);
   return findSale({
     assetId: payment.assetId,

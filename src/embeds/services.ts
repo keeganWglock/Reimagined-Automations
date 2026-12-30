@@ -325,6 +325,7 @@ export function completedPayload(order: ServiceOrder) {
           "Log Order – Designer Only",
           !!order.logMessageId || !!order.closure,
         ),
+        button(`rd:review:order:${order.id}`, "Leave a Review"),
         button(
           `rd:order:close:${order.id}`,
           "Close",
@@ -393,6 +394,7 @@ export function orderTranscriptPayload(order: ServiceOrder, staffLog = false) {
           : []),
       ),
     );
+  if (!staffLog && order.completedAt && order.designer) panel.addActionRowComponents(row(button(`rd:review:order:${order.id}`, "Leave a Review")));
   appendFooter(panel);
   return {
     flags: MessageFlags.IsComponentsV2 as const,

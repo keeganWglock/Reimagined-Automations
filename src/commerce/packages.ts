@@ -73,6 +73,7 @@ import {
   reservedOrderShirtIds,
   usedOrderTransactionIds,
 } from "./orderStore.js";
+import { reservedMarketShirts, usedMarketTransactions } from "./marketplaceStore.js";
 import { freeRotationShirts, withShirtReservation } from "./paymentPool.js";
 
 type PackageField = keyof typeof config.packages.listingChannels;
@@ -1571,6 +1572,7 @@ async function showRobloxPayment(
         phase = "select_shirt";
         const pool = inspectPaymentShirts(store.orders, existing?.assetId);
         const orderReserved = await reservedOrderShirtIds();
+        for (const id of await reservedMarketShirts()) orderReserved.add(id);
         const choices = freeRotationShirts(pool.availableUrls, orderReserved);
         debugEvent("package", "shirt_pool_checked", {
           interactionId: interaction.id,
@@ -1992,6 +1994,7 @@ export function buildPackageDeliveryPayload(
       `-# ${replaceTokens(template.footer || "Order #: {order}", record, order, receipt)}`,
     ),
   );
+  container.addActionRowComponents(new ActionRowBuilder<ButtonBuilder>().addComponents(new ButtonBuilder().setCustomId(`rd:review:package:${order.id}`).setLabel("Leave a Review").setStyle(ButtonStyle.Secondary)));
   return {
     flags: [MessageFlags.IsComponentsV2] as const,
     components: [container],
@@ -3323,6 +3326,7 @@ async function checkOrderSale(
         item.transactionId ? [item.transactionId] : [],
       ),
       ...(await usedOrderTransactionIds()),
+      ...(await usedMarketTransactions()),
     ]),
   });
 }
@@ -3636,3 +3640,19 @@ async function logCredit(client: Client, entry: CreditEntry): Promise<void> {
     allowedMentions: { parse: [] },
   });
 }
+
+/** Review eligibility and statistics use the durable sale ledger, not message contents. */
+export async function packageReviewTarget(id: string) {
+  const store = await loadStore();
+  const order = store.orders[id];
+  if (!order || order.status !== "delivered") return;
+  const record = store.packages[order.packageId];
+  if (!record) return;
+  return { buyer: order.recipientId, subject: record.requestedBy, name: order.packageTitle ?? record.title, packageId: record.id };
+}
+export async function packageReviewSales(id: string) {
+  return Object.values((await loadStore()).orders).filter(o => o.packageId === id && ["delivered", "delivery-pending"].includes(o.status)).length;
+}
+
+/** Read-only payment pool snapshot for marketplace reservations. */
+export async function marketPackagePayments(){return Object.values((await loadStore()).orders).map(o=>({assetId:o.assetId, status:o.status, shirtClosed:o.shirtClosed, transactionId:o.transactionId, robloxId:o.robloxId}));}

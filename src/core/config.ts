@@ -17,6 +17,11 @@ export const config = {
     dashboard: "1585452757417070774",
     notices: "1585452669567373402",
     marketplace: "1585452780569497690",
+    marketplaceLogs: "1587384364725960795",
+    advertisements: "1587388248471380019",
+    paidChannelCategory: "1587396191920980050",
+    reviewDashboard: "1585453103824502834", // Existing feedback channel; change if separate.
+    reviewLogs: "1585453103824502834",
     affiliates: "1585452822848077865",
     services: "1585453045712420884",
     courses: "1585453062489899170",
@@ -47,6 +52,8 @@ export const config = {
       "https://www.roblox.com/communities/766046325/Reimagined-Designs",
   },
   assets: {
+    marketplaceBanner: "assets/banners/RD_Marketplace.webp",
+    reviewBanner: "assets/banners/RD_Information.webp",
     dashboardBanner: "assets/banners/RD_Dashboard.webp",
     verificationBanner: "assets/banners/RD_Verification.webp",
     affiliatesBanner: "assets/banners/RD_Affiliates.webp",
@@ -57,6 +64,14 @@ export const config = {
     transcriptBanner: "assets/banners/RD_Transcripts.webp",
     footerBanner: "assets/banners/RD_Footer.webp",
     emojis: "assets/emojis",
+  },
+  marketplace: {
+    // Marketplace checkout uses the shared rotation pool.
+    paymentsEnabled: true as boolean,
+    membershipRole: "1564756010986377346",
+    timezone: "America/New_York",
+    intervalDays: 2,
+    paidChannelDays: 30,
   },
   portfolios: {
     tags: { Liveries: "1587008973650001942", Clothing: "1587009009607778467", Graphics: "1587009048694489150", Development: "1587009114477957170" },
